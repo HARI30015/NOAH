@@ -1,7 +1,10 @@
-# NOAH frontend — Step 1 (next)
+# NOAH frontend — Step 1 (done, simple version)
 
-Next.js + TypeScript. Login + chat UI.
+Plain HTML/CSS/JS in `index.html` — login / sign up, chat, history,
+token saved in localStorage. It talks to the backend at
+http://localhost:8000 (or the same server when served from the backend).
 
-This folder is a placeholder in the starter push. The Next.js app is
-added in the next step, after the backend `/health` and `/chat` routes
-are verified live.
+This simple page is on purpose for Step 1. It is replaced by a
+Next.js + TypeScript app later — the backend API (`/auth/*`, `/chat`,
+`/chat/history`) stays the same, so the frontend can be swapped
+without touching the backend.

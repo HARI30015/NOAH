@@ -14,8 +14,15 @@ not NOAH's backend.
 - Watching: Langfuse
 
 ## Steps
-1. Login + chat (this starter) — 3-5 days
-2. Manual execution — GitHub, projects, websites — tools + approval gate
+1. Login + chat — DONE locally 2026-12-01 (not yet pushed to GitHub):
+   FastAPI backend with email+password signup/login (hashed passwords,
+   JWT token), Gemini chat wired in (`GEMINI_MODEL`, default
+   gemini-2.5-flash, key only from env), chat history saved per user in
+   SQLite, simple HTML chat page at http://localhost:8000/.
+   Still needs: the user's free Gemini key to get real answers, and a
+   live deploy (Render) so it works beyond localhost.
+2. Manual execution — NEXT: GitHub, projects, websites — tools (MCP)
+   + approval gate, one field at a time, tested before adding the next.
 3. 24-hour engine — last, needs an always-on host (paid Render ~$7/month,
    free hosting sleeps after 15 minutes)
 

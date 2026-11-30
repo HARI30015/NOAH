@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 .env
+noah.db
+*.db
 node_modules/
 .next/
 venv/
