@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: noah
+    env: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      # Set these in the Render dashboard, never in this file:
+      # GEMINI_API_KEY - your free Gemini key
+      # NOAH_JWT_SECRET - a long random value
