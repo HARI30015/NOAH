@@ -1,103 +1,241 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NOAH — Step 1: Login + Chat</title>
-<style>
-  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
-  #chat { border: 1px solid #ccc; border-radius: 8px; height: 320px; overflow-y: auto; padding: 1rem; margin: 1rem 0; }
-  .user { text-align: right; color: #0b5; margin: .5rem 0; }
-  .assistant { color: #111; margin: .5rem 0; }
-  input, button { padding: .5rem; font-size: 1rem; }
-  #msg { width: 70%; }
-  .hidden { display: none; }
-  small { color: #666; }
-</style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#050506" />
+  <meta name="description" content="NOAH — an AI assistant that turns intent into verified work." />
+  <title>NOAH — Intelligence in motion</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Playfair+Display:ital,wght@1,500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --ink: #f4f0e9;
+      --muted: #9b9995;
+      --line: rgba(255,255,255,.14);
+      --soft-line: rgba(255,255,255,.08);
+      --bg: #050506;
+      --warm: #e3b17b;
+      --blue: #89b8e9;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    html, body { background: var(--bg); color: var(--ink); }
+    html { scrollbar-width: none; }
+    html::-webkit-scrollbar { display:none; }
+    body { min-height: 520vh; overflow-x: hidden; font-family: Manrope, sans-serif; cursor: none; }
+    * { cursor: none !important; }
+    a, button, input, textarea { font: inherit; }
+    #scene { position: fixed; inset: 0; z-index: 0; display: block; outline: none; }
+    .noise { position: fixed; inset: 0; z-index: 2; pointer-events: none; opacity: .075; mix-blend-mode: screen; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E"); }
+    .cursor-dot, .cursor-ring { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); border-radius: 50%; pointer-events: none; z-index: 50; }
+    .cursor-dot { width: 5px; height: 5px; background: #fff; }
+    .cursor-ring { width: 34px; height: 34px; border: 1px solid rgba(255,255,255,.65); transition: width .25s ease, height .25s ease, background .25s ease; }
+    .cursor-ring.hot { width: 56px; height: 56px; background: rgba(255,255,255,.12); }
+    .shell { position: fixed; inset: 0; z-index: 10; padding: 0 5vw 32px; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
+    .topbar { height: 78px; border-bottom: 1px solid var(--line); display:flex; align-items:center; justify-content:space-between; pointer-events:auto; }
+    .wordmark { color: var(--ink); text-decoration:none; font-size: 13px; letter-spacing: .42em; font-weight: 700; text-transform: uppercase; }
+    .nav { display:flex; align-items:center; gap: 27px; }
+    .nav a { color: var(--muted); text-decoration:none; text-transform:uppercase; font: 10px 'DM Mono', monospace; letter-spacing:.16em; transition:color .25s; }
+    .nav a:hover, .nav a.active { color:var(--ink); }
+    .status { display:flex; align-items:center; gap:9px; color:var(--muted); text-transform:uppercase; font: 10px 'DM Mono', monospace; letter-spacing:.12em; }
+    .status i { display:block; width:6px; height:6px; border-radius:50%; background:#9ee1a6; box-shadow:0 0 14px #9ee1a6; }
+    .hero { pointer-events:none; position:relative; flex:1; display:flex; align-items:flex-end; padding-bottom: 5.5vh; }
+    .hero-copy { width:min(720px, 72vw); }
+    .eyebrow { color:var(--muted); font: 10px 'DM Mono', monospace; text-transform:uppercase; letter-spacing:.22em; margin-bottom: 21px; }
+    h1 { font-size: clamp(64px, 11vw, 164px); font-weight:500; letter-spacing:-.075em; line-height:.86; max-width: 830px; }
+    h1 em { font-family:'Playfair Display',serif; font-weight:500; letter-spacing:-.08em; color:#d9b48e; }
+    .subline { color:#d6d2ca; font-size:clamp(15px, 1.3vw, 19px); line-height:1.55; max-width:420px; margin-top:27px; }
+    .prompt-panel { pointer-events:auto; position:absolute; right:0; bottom:5.5vh; width:min(410px, 32vw); min-width:290px; padding:18px; border:1px solid var(--line); background:rgba(8,8,10,.48); backdrop-filter:blur(18px); }
+    .prompt-head { display:flex; justify-content:space-between; color:var(--muted); font:10px 'DM Mono',monospace; text-transform:uppercase; letter-spacing:.14em; margin-bottom:14px; }
+    .prompt-panel textarea { display:block; width:100%; min-height:80px; resize:none; border:0; outline:0; color:var(--ink); background:transparent; font-size:15px; line-height:1.45; }
+    .prompt-panel textarea::placeholder { color:#85837e; }
+    .prompt-foot { border-top:1px solid var(--soft-line); padding-top:14px; display:flex; justify-content:space-between; align-items:center; }
+    .hint { color:#77756f; font:10px 'DM Mono',monospace; letter-spacing:.08em; }
+    .send { border:0; border-radius:99px; background:var(--ink); color:#111; padding:10px 16px; text-transform:uppercase; font:600 10px 'DM Mono',monospace; letter-spacing:.1em; transition:transform .25s, background .25s; }
+    .send:hover { transform:translateY(-2px); background:#fff; }
+    .send:disabled { opacity:.55; }
+    .bottom { display:flex; align-items:flex-end; justify-content:space-between; pointer-events:auto; }
+    .scroll-note { color:var(--muted); text-transform:uppercase; font:10px 'DM Mono',monospace; letter-spacing:.16em; display:flex; align-items:center; gap:12px; }
+    .scroll-note span { width:44px; height:1px; background:var(--line); }
+    .progress { display:flex; gap:7px; align-items:center; }
+    .progress b { display:block; width:2px; height:38px; background:var(--soft-line); position:relative; overflow:hidden; }
+    .progress b i { display:block; position:absolute; left:0; right:0; top:0; height:0; background:var(--ink); }
+    .grid { position:fixed; inset:0 5vw; z-index:3; pointer-events:none; display:flex; justify-content:space-between; }
+    .grid::before { content:""; position:absolute; left:0; right:0; top:78px; border-top:1px solid var(--line); }
+    .grid span { width:1px; height:100%; background:var(--soft-line); }
+    .grid span:nth-child(3) { margin-top:78px; height:calc(100% - 78px); }
+    .grid span::after { content:""; position:absolute; width:5px; height:5px; margin-left:-2px; top:25%; border-radius:50%; background:#88847b; box-shadow:0 0 15px #fff; opacity:.5; }
+    .toast { position:fixed; z-index:20; left:50%; bottom:8%; transform:translate(-50%, 20px); opacity:0; padding:13px 18px; border:1px solid var(--line); background:rgba(8,8,10,.82); backdrop-filter:blur(14px); color:var(--ink); font:11px 'DM Mono',monospace; letter-spacing:.07em; transition:opacity .3s, transform .3s; pointer-events:none; }
+    .toast.show { opacity:1; transform:translate(-50%,0); }
+    @media (max-width: 760px) {
+      body { min-height: 360vh; cursor:auto; }
+      * { cursor:auto !important; }
+      .cursor-dot, .cursor-ring { display:none; }
+      .shell { padding:0 22px 24px; }
+      .grid { inset:0 22px; }
+      .grid span:nth-child(2), .grid span:nth-child(4) { display:none; }
+      .nav { display:none; }
+      .topbar { height:68px; }
+      .hero { align-items:flex-end; padding-bottom: 210px; }
+      .hero-copy { width:100%; }
+      h1 { font-size: clamp(60px, 19vw, 108px); }
+      .prompt-panel { left:0; right:0; bottom:24px; width:100%; min-width:0; }
+      .status { font-size:9px; }
+      .subline { font-size:14px; max-width:320px; }
+    }
+  </style>
 </head>
 <body>
-<h1>NOAH</h1>
-<p><small>Step 1: login + chat. Simple page on purpose — Next.js replaces it later.</small></p>
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div class="noise" aria-hidden="true"></div>
+  <div class="cursor-dot" aria-hidden="true"></div><div class="cursor-ring" aria-hidden="true"></div>
+  <div class="grid" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
 
-<div id="authBox">
-  <h2>Login / Sign up</h2>
-  <input id="email" type="email" placeholder="email">
-  <input id="password" type="password" placeholder="password (6+ chars)">
-  <button onclick="auth('login')">Log in</button>
-  <button onclick="auth('signup')">Sign up</button>
-  <p id="authError" style="color:red"></p>
-</div>
+  <main class="shell">
+    <header class="topbar">
+      <a class="wordmark" href="#top">NOAH</a>
+      <nav class="nav" aria-label="Primary navigation">
+        <a href="#capabilities">Capabilities</a><a href="#method">Method</a><a href="#about">About</a><a href="/chat.html">Login</a>
+      </nav>
+      <div class="status"><i></i> Ready to assist</div>
+    </header>
 
-<div id="chatBox" class="hidden">
-  <p>Logged in as <b id="who"></b> <button onclick="logout()">Log out</button></p>
-  <div id="chat"></div>
-  <input id="msg" placeholder="Type a message..." onkeydown="if(event.key==='Enter') send()">
-  <button onclick="send()">Send</button>
-  <p><small id="status"></small></p>
-</div>
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <p class="eyebrow">A public AI assistant / 001</p>
+        <h1>Make it<br /><em>real.</em></h1>
+        <p class="subline">NOAH turns a clear intention into actual work — planned, executed, checked, and shown.</p>
+      </div>
+      <form class="prompt-panel" id="promptForm">
+        <div class="prompt-head"><span>Start a task</span><span>↗</span></div>
+        <textarea id="prompt" aria-label="Your task" placeholder="What should NOAH make real?" required></textarea>
+        <div class="prompt-foot"><span class="hint">Enter to begin</span><button class="send" type="submit">Begin <span>↗</span></button></div>
+      </form>
+    </section>
+    <footer class="bottom"><div class="scroll-note"><span></span> Scroll to explore</div><div class="progress" aria-label="Page progress"><b><i></i></b><b><i></i></b><b><i></i></b><b><i></i></b></div></footer>
+  </main>
+  <div class="toast" id="toast" role="status"></div>
 
-<script>
-  // API base: same server when served from the backend, else localhost:8000.
-  const API = location.port === "8000" ? "" : "http://localhost:8000";
-  let token = localStorage.getItem("noah_token") || "";
+  <script type="importmap">
+    {"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/examples/jsm/loaders/GLTFLoader.js":"https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js"}}
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-  function show(el, text) { document.getElementById(el).textContent = text || ""; }
-  function addMsg(role, text) {
-    const d = document.createElement("div");
-    d.className = role; d.textContent = (role === "user" ? "You: " : "NOAH: ") + text;
-    document.getElementById("chat").appendChild(d);
-    document.getElementById("chat").scrollTop = 1e6;
-  }
+    const canvas = document.querySelector('#scene');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, .1, 100);
+    camera.position.set(0, .2, 3);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true, powerPreference:'high-performance' });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 2.2;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-  async function auth(mode) {
-    const email = document.getElementById("email").value.trim();
-    const password = document.getElementById("password").value;
-    const res = await fetch(API + "/auth/" + mode, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({email, password}),
+    const ASSET_BASE_URL = 'https://api.getlayers.ai/storage/v1/object/public/public/assets/laocoon-59f84455c6';
+    const root = new THREE.Group();
+    scene.add(root);
+    let modelPivot = null;
+    let mixer = null;
+    const loader = new GLTFLoader();
+    loader.load(ASSET_BASE_URL + '/bronze_horse.glb', (gltf) => {
+      const model = gltf.scene;
+      modelPivot = new THREE.Group();
+      root.add(modelPivot);
+      modelPivot.add(model);
+      model.traverse((child) => {
+        if (!child.isMesh) return;
+        child.castShadow = true;
+        child.receiveShadow = true;
+        if (child.material) {
+          child.material.roughness = .42;
+          child.material.metalness = .92;
+          child.material.flatShading = false;
+          if (child.material.map) child.material.map.anisotropy = 16;
+        }
+      });
+      const initialBox = new THREE.Box3().setFromObject(model);
+      const initialSize = initialBox.getSize(new THREE.Vector3());
+      const maxDim = Math.max(initialSize.x, initialSize.y, initialSize.z);
+      model.scale.setScalar(3.5 / (maxDim > .0001 ? maxDim : 1));
+      model.updateMatrixWorld(true);
+      const scaledBox = new THREE.Box3().setFromObject(model);
+      model.position.sub(scaledBox.getCenter(new THREE.Vector3()));
+      modelPivot.position.y = -.4;
+      if (gltf.animations.length) {
+        mixer = new THREE.AnimationMixer(model);
+        gltf.animations.forEach((clip) => mixer.clipAction(clip).play());
+      }
+    }, undefined, (error) => console.error('NOAH horse model failed to load', error));
+
+    const particleGeometry = new THREE.BufferGeometry();
+    const particleCount = 420;
+    const positions = new Float32Array(particleCount * 3);
+    for (let i=0;i<particleCount;i++) { const r=1.3+Math.random()*1.25, a=Math.random()*Math.PI*2, y=(Math.random()-.5)*3.2; positions[i*3]=Math.cos(a)*r; positions[i*3+1]=y; positions[i*3+2]=Math.sin(a)*r; }
+    particleGeometry.setAttribute('position', new THREE.BufferAttribute(positions,3));
+    const particles = new THREE.Points(particleGeometry, new THREE.PointsMaterial({ color:0xb6cbe7, size:.012, transparent:true, opacity:.65, blending:THREE.AdditiveBlending, depthWrite:false }));
+    scene.add(particles);
+
+    scene.fog = new THREE.FogExp2(0x000000, .01);
+    scene.add(new THREE.AmbientLight(0xffffff, .1));
+    const warm = new THREE.SpotLight(0xffffff, 18); warm.position.set(4,6,3); warm.angle=Math.PI/4; warm.penumbra=.9; warm.castShadow=true; warm.shadow.mapSize.set(2048,2048); warm.shadow.camera.near=1; warm.shadow.camera.far=15; warm.shadow.bias=-.001; scene.add(warm);
+    const cool = new THREE.DirectionalLight(0xe3f2ff, 10); cool.position.set(-5,3,-4); scene.add(cool);
+    const rim = new THREE.DirectionalLight(0xfff3e6, .8); rim.position.set(-2,-4,2); scene.add(rim);
+
+    let targetX=0, targetY=0, currentX=0, currentY=0, scroll=0;
+    const dot=document.querySelector('.cursor-dot'), ring=document.querySelector('.cursor-ring');
+    let ringX=innerWidth/2, ringY=innerHeight/2;
+    addEventListener('pointermove', e => { dot.style.left=e.clientX+'px'; dot.style.top=e.clientY+'px'; targetX=(e.clientX/innerWidth-.5)*2; targetY=(e.clientY/innerHeight-.5)*2; ring.classList.toggle('hot', !!e.target.closest('a,button,textarea')); });
+    addEventListener('resize',()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); });
+    addEventListener('scroll',()=>{ scroll=Math.min(1, scrollY/(document.documentElement.scrollHeight-innerHeight)); });
+
+    const fills=[...document.querySelectorAll('.progress i')];
+    function animate(t=0) {
+      requestAnimationFrame(animate);
+      const delta = .016;
+      currentX += (targetX-currentX)*.045; currentY += (targetY-currentY)*.045;
+      ringX += ((dot.offsetLeft||innerWidth/2)-ringX)*.18; ringY += ((dot.offsetTop||innerHeight/2)-ringY)*.18; ring.style.left=ringX+'px'; ring.style.top=ringY+'px';
+      if (mixer) mixer.update(delta);
+      if (modelPivot) {
+        modelPivot.rotation.y = currentX*.25;
+        modelPivot.rotation.x = currentY*.15;
+        modelPivot.position.x += ((innerWidth<760 ? .12 : .42) - modelPivot.position.x)*.02;
+      }
+      const phi = scroll * Math.PI * 2;
+      const orbitY = .35 + Math.sin(scroll * Math.PI) * .8;
+      const radius = 4.2 - Math.sin(scroll * Math.PI) * .6;
+      camera.position.lerp(new THREE.Vector3(radius*Math.sin(phi), orbitY, radius*Math.cos(phi)), .025);
+      const lookOffset = -.9 * ((Math.cos(Math.min(1, scroll/.28)*Math.PI)+1)*.5);
+      camera.lookAt(new THREE.Vector3(lookOffset, -.15, 0));
+      particles.rotation.y -= .0007; particles.rotation.x = scroll*.45;
+      fills.forEach((el,i)=>el.style.height = Math.max(0,Math.min(1,(scroll-(i*.25))/.25))*100+'%');
+      renderer.render(scene,camera);
+    }
+    animate();
+
+    const toast=document.querySelector('#toast');
+    const form=document.querySelector('#promptForm');
+    const input=document.querySelector('#prompt');
+    function showToast(text){ toast.textContent=text; toast.classList.add('show'); setTimeout(()=>toast.classList.remove('show'),4200); }
+    form.addEventListener('submit', async e => {
+      e.preventDefault(); const message=input.value.trim(); if(!message) return;
+      const btn=form.querySelector('button'); btn.disabled=true; btn.textContent='Starting…';
+      try {
+        const token=localStorage.getItem('noah_token');
+        if(!token){ showToast('Please log in first — tap Login to sign in, then try again.'); return; }
+        const res=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({message})});
+        if(res.status===401){ showToast('Please log in first — tap Login to sign in, then try again.'); return; }
+        if(!res.ok) throw new Error('NOAH chat endpoint is not connected yet');
+        const data=await res.json(); showToast(data.reply || 'Task received by NOAH.');
+      } catch { showToast('Opening setup ready. Connect this form to NOAH /chat to execute tasks.'); }
+      btn.disabled=false; btn.innerHTML='Begin <span>↗</span>'; input.value='';
     });
-    const data = await res.json();
-    if (!res.ok) { show("authError", data.detail || "Login failed"); return; }
-    token = data.token; localStorage.setItem("noah_token", token);
-    await startChat();
-  }
-
-  async function startChat() {
-    const res = await fetch(API + "/auth/me", {headers: {Authorization: "Bearer " + token}});
-    if (!res.ok) { logout(); return; }
-    const me = await res.json();
-    document.getElementById("who").textContent = me.email;
-    document.getElementById("authBox").classList.add("hidden");
-    document.getElementById("chatBox").classList.remove("hidden");
-    const hist = await fetch(API + "/chat/history", {headers: {Authorization: "Bearer " + token}});
-    const items = await hist.json();
-    document.getElementById("chat").innerHTML = "";
-    items.forEach(m => addMsg(m.role, m.content));
-  }
-
-  async function send() {
-    const input = document.getElementById("msg");
-    const message = input.value.trim();
-    if (!message) return;
-    input.value = ""; addMsg("user", message);
-    show("status", "NOAH is thinking...");
-    const res = await fetch(API + "/chat", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-      body: JSON.stringify({message}),
-    });
-    const data = await res.json();
-    show("status", res.ok ? ("Model: " + data.model) : ("Error: " + (data.detail || "failed")));
-    if (res.ok) addMsg("assistant", data.reply);
-  }
-
-  function logout() {
-    token = ""; localStorage.removeItem("noah_token");
-    document.getElementById("chatBox").classList.add("hidden");
-    document.getElementById("authBox").classList.remove("hidden");
-  }
-
-  if (token) startChat();
-</script>
+    input.addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); form.requestSubmit(); } });
+  </script>
 </body>
 </html>
