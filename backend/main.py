@@ -7,7 +7,8 @@ Small and readable on purpose. Three ideas only:
 
 Secrets live ONLY in environment variables, never in this file:
   GEMINI_API_KEY - your free Gemini key from Google AI Studio
-  GEMINI_MODEL   - optional, default "gemini-2.5-flash"
+  GEMINI_MODEL   - optional, default "gemini-3.5-flash-lite" (2026-12-03:
+                   gemini-2.5-* is retired for new users)
   NOAH_JWT_SECRET - optional, set a long random value in production
   NOAH_DB        - optional, path to the SQLite file (default: noah.db here)
 """
@@ -28,7 +29,7 @@ from pydantic import BaseModel
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR.parent / "frontend"
 DB_PATH = os.environ.get("NOAH_DB", str(BASE_DIR / "noah.db"))
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 JWT_SECRET = os.environ.get("NOAH_JWT_SECRET", "noah-dev-secret-change-me")
 JWT_ALGORITHM = "HS256"
 
@@ -153,8 +154,28 @@ def ask_gemini(prompt):
         from google import genai
     except ImportError:
         raise RuntimeError("google-genai package is not installed")
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+    # Google's Gemini API rejects some datacenter IPv6 ranges with
+    # "User location is not supported" (2026-12-03, Render Singapore).
+    # Force IPv4 for the Gemini call only: prefer AF_INET addresses.
+    import socket as _socket
+
+    _orig_getaddrinfo = _socket.getaddrinfo
+
+    def _ipv4_first_getaddrinfo(host, port, family=0, *args, **kwargs):
+        try:
+            infos = _orig_getaddrinfo(host, port, _socket.AF_INET, *args, **kwargs)
+            if infos:
+                return infos
+        except Exception:
+            pass
+        return _orig_getaddrinfo(host, port, family, *args, **kwargs)
+
+    _socket.getaddrinfo = _ipv4_first_getaddrinfo
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+    finally:
+        _socket.getaddrinfo = _orig_getaddrinfo
     return response.text or "(Gemini returned an empty reply)", GEMINI_MODEL
 
 
