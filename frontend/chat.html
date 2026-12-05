@@ -7,6 +7,12 @@
 <style>
   body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
   #chat { border: 1px solid #ccc; border-radius: 8px; height: 320px; overflow-y: auto; padding: 1rem; margin: 1rem 0; }
+  #taskBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  #taskInput { width: 70%; }
+  #planOut, #taskOut { white-space: pre-wrap; word-break: break-word; font-size: .9rem; background: #f6f6f6; border-radius: 6px; padding: .5rem; margin: .5rem 0; max-height: 260px; overflow-y: auto; }
+  .verdict-done { color: #0a7a2e; font-weight: bold; }
+  .verdict-failed { color: #c00; font-weight: bold; }
+  .verdict-unclear, .verdict-refused { color: #a60; font-weight: bold; }
   .user { text-align: right; color: #0b5; margin: .5rem 0; }
   .assistant { color: #111; margin: .5rem 0; }
   input, button { padding: .5rem; font-size: 1rem; }
@@ -34,6 +40,16 @@
   <input id="msg" placeholder="Type a message..." onkeydown="if(event.key==='Enter') send()">
   <button onclick="send()">Send</button>
   <p><small id="status"></small></p>
+
+  <div id="taskBox">
+    <h2>Tasks — Step 2a</h2>
+    <p><small>NOAH plans first, then runs read-only steps (GitHub public repos/files, fetch a public page). Nothing is written anywhere, and a step that needs approval only runs if you approve it.</small></p>
+    <input id="taskInput" placeholder="e.g. list Hari30015's public repos and read the README of NOAH" onkeydown="if(event.key==='Enter') planTask()">
+    <button onclick="planTask()">Make a plan</button>
+    <button id="runBtn" onclick="runTask()" disabled>Run plan</button>
+    <div id="planOut"></div>
+    <div id="taskOut"></div>
+  </div>
 </div>
 
 <script>
@@ -95,6 +111,71 @@
     token = ""; localStorage.removeItem("noah_token");
     document.getElementById("chatBox").classList.add("hidden");
     document.getElementById("authBox").classList.remove("hidden");
+  }
+
+  // --- Step 2a tasks: plan first, then run behind the approval gate. ---
+  let currentPlan = null;
+  let currentInstruction = "";
+
+  async function planTask() {
+    const instruction = document.getElementById("taskInput").value.trim();
+    if (!instruction) return;
+    currentInstruction = instruction;
+    document.getElementById("planOut").textContent = "Planning...";
+    document.getElementById("taskOut").textContent = "";
+    document.getElementById("runBtn").disabled = true;
+    const res = await fetch(API + "/tasks/plan", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+      body: JSON.stringify({instruction}),
+    });
+    const data = await res.json();
+    if (!res.ok) { document.getElementById("planOut").textContent = "Error: " + (data.detail || "plan failed"); return; }
+    currentPlan = data.steps;
+    let text = "";
+    if (data.note) text += "Note: " + data.note + "\n\n";
+    if (!data.steps.length) text += "No steps planned.";
+    data.steps.forEach((s, i) => {
+      text += (i + 1) + ". [" + s.tool + "] " + (s.description || "") +
+        (s.needs_approval ? "  (needs approval)" : "") + "\n   args: " + JSON.stringify(s.args) + "\n";
+    });
+    document.getElementById("planOut").textContent = text;
+    document.getElementById("runBtn").disabled = !data.steps.length;
+  }
+
+  function shortResult(r) {
+    if (r === null || r === undefined) return "";
+    if (Array.isArray(r)) return r.slice(0, 5).map(x => "  - " + (x.full_name || x.name || JSON.stringify(x))).join("\n") + (r.length > 5 ? "\n  ... (" + r.length + " total)" : "");
+    if (typeof r === "object") {
+      if (r.content) return "  " + r.content.slice(0, 600) + (r.content.length > 600 ? "..." : "");
+      if (r.title || r.text) return "  title: " + (r.title || "(none)") + "\n  " + (r.text || "").slice(0, 400);
+      return "  " + JSON.stringify(r).slice(0, 600);
+    }
+    return "  " + String(r).slice(0, 600);
+  }
+
+  async function runTask() {
+    if (!currentPlan || !currentPlan.length) return;
+    const needsApproval = currentPlan.map((s, i) => s.needs_approval ? i : -1).filter(i => i >= 0);
+    let approved = [];
+    if (needsApproval.length) {
+      const ok = confirm("This plan has " + needsApproval.length + " step(s) that need your approval. Run them?");
+      if (!ok) { document.getElementById("taskOut").textContent = "Not run — approval steps were not approved."; return; }
+      approved = needsApproval;
+    }
+    const res = await fetch(API + "/tasks/run", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+      body: JSON.stringify({instruction: currentInstruction, plan: currentPlan, approved_steps: approved, approved: approved.length > 0}),
+    });
+    const data = await res.json();
+    if (!res.ok) { document.getElementById("taskOut").textContent = "Error: " + (data.detail || "run failed"); return; }
+    let text = "Task #" + data.task_id + " — status: " + data.status + "\n" + data.summary + "\n\n";
+    data.steps.forEach(s => {
+      text += (s.index + 1) + ". [" + s.tool + "] verdict: " + s.verdict + " — " + s.reason + "\n";
+      if (s.result !== null && s.result !== undefined) text += shortResult(s.result) + "\n";
+    });
+    document.getElementById("taskOut").textContent = text;
   }
 
   if (token) startChat();

@@ -1,9 +1,9 @@
-"""NOAH - Step 1 backend: login + chat.
+"""NOAH - Step 1 backend: login + chat. Step 2a: manual execution (first slice).
 
-Small and readable on purpose. Three ideas only:
-  1. Auth - email + password, hashed, JWT token. Stored in SQLite.
-  2. Chat - asks Gemini (free tier) if a key is set, else says so clearly.
-  3. History - every chat message is saved per user in SQLite.
+Step 1: auth, Gemini chat, history. Step 2a adds a planner (/tasks/plan),
+read-only tools (/tasks/run) behind an approval gate, a verifier, and a
+tasks table. First field: GitHub read-only + website fetch. No write tools
+in this slice, no GitHub token anywhere.
 
 Secrets live ONLY in environment variables, never in this file:
   GEMINI_API_KEY - your free Gemini key from Google AI Studio
@@ -17,7 +17,9 @@ Secrets live ONLY in environment variables, never in this file:
                    behaviour is unchanged.
 """
 import hashlib
+import json
 import os
+import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -28,6 +30,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from tools import TOOLS, ToolError, run_tool
 
 # --- Settings (env only, with safe local defaults) ---------------------------
 BASE_DIR = Path(__file__).resolve().parent
@@ -128,6 +132,7 @@ def get_db():
 
 def init_db():
     id_col = "id SERIAL PRIMARY KEY" if USE_PG else "id INTEGER PRIMARY KEY AUTOINCREMENT"
+    tasks_table = "noah_tasks" if USE_PG else "tasks"
     with get_db() as conn:
         conn.execute(
             f"""CREATE TABLE IF NOT EXISTS users (
@@ -143,6 +148,18 @@ def init_db():
                    user_id INTEGER NOT NULL,
                    role TEXT NOT NULL,
                    content TEXT NOT NULL,
+                   created_at TEXT NOT NULL,
+                   FOREIGN KEY (user_id) REFERENCES users (id))"""
+        )
+        # Step 2a: one row per task run — instruction, plan and results as JSON.
+        conn.execute(
+            f"""CREATE TABLE IF NOT EXISTS {tasks_table} (
+                   {id_col},
+                   user_id INTEGER NOT NULL,
+                   instruction TEXT NOT NULL,
+                   plan TEXT NOT NULL,
+                   results TEXT NOT NULL,
+                   status TEXT NOT NULL,
                    created_at TEXT NOT NULL,
                    FOREIGN KEY (user_id) REFERENCES users (id))"""
         )
@@ -342,6 +359,312 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
         model = GEMINI_MODEL
     save_message(user["id"], "assistant", reply)
     return ChatResponse(reply=reply, model=model)
+
+
+# --- Step 2a: manual execution (first slice) --------------------------------
+# Planner -> approval gate -> read-only tools -> verifier. Nothing is
+# executed by /tasks/plan; /tasks/run executes read-only steps only, and a
+# step marked needs_approval runs only when the caller approves that step.
+# There are no write tools in this slice, so a write step is always refused.
+
+TASKS_TABLE = "noah_tasks" if USE_PG else "tasks"
+
+
+class TaskStep(BaseModel):
+    tool: str
+    args: dict = {}
+    needs_approval: bool = False
+    description: str = ""
+
+
+class PlanRequest(BaseModel):
+    instruction: str
+
+
+class PlanResponse(BaseModel):
+    instruction: str
+    steps: list[TaskStep]
+    note: str
+
+
+class RunRequest(BaseModel):
+    instruction: str = ""
+    plan: list[TaskStep]
+    approved_steps: list[int] = []
+    approved: bool = False
+
+
+class StepResult(BaseModel):
+    index: int
+    tool: str
+    args: dict
+    needs_approval: bool
+    ran: bool
+    result: object = None
+    verdict: str  # done / failed / unclear / refused
+    reason: str = ""
+
+
+class RunResponse(BaseModel):
+    task_id: int
+    status: str  # done / partial / refused
+    steps: list[StepResult]
+    summary: str
+
+
+def _describe_step(tool, args):
+    if tool == "github_list_repos":
+        return f"List public repos of GitHub user {args.get('username', '?')}"
+    if tool == "github_read_file":
+        return (
+            f"Read {args.get('path', '?')} from "
+            f"{args.get('owner', '?')}/{args.get('repo', '?')} "
+            f"(ref {args.get('ref', 'main')})"
+        )
+    if tool == "web_fetch":
+        return f"Fetch {args.get('url', '?')}"
+    return f"{tool} {args}"
+
+
+def _validate_steps(raw_steps):
+    """Keep only steps that use a real tool with object args. Returns (steps, notes)."""
+    steps, notes = [], []
+    if not isinstance(raw_steps, list):
+        return steps, ["The plan was not a list of steps."]
+    for raw in raw_steps:
+        if not isinstance(raw, dict):
+            notes.append("Dropped a step that was not an object.")
+            continue
+        tool = raw.get("tool")
+        if tool not in TOOLS:
+            notes.append(
+                f"Dropped unknown tool {tool!r}. Available: {', '.join(sorted(TOOLS))}."
+            )
+            continue
+        args = raw.get("args") or {}
+        if not isinstance(args, dict):
+            notes.append(f"Dropped step {tool!r}: args must be an object.")
+            continue
+        steps.append(
+            TaskStep(
+                tool=tool,
+                args=args,
+                needs_approval=bool(raw.get("needs_approval", False)),
+                description=raw.get("description") or _describe_step(tool, args),
+            )
+        )
+    return steps, notes
+
+
+def _rule_plan(instruction):
+    """Deterministic planner used when no Gemini key is set (local tests)."""
+    text = instruction.strip()
+    low = text.lower()
+    steps, notes = [], []
+
+    url_match = re.search(r"https?://\S+", text)
+    user_match = re.search(r"(?:user|of|for)\s+([A-Za-z0-9][A-Za-z0-9-]{0,38})", text)
+    username = None
+    if "hari" in low:
+        username = "HARI30015"
+    elif user_match:
+        username = user_match.group(1)
+    repo_match = re.search(r"\b([A-Za-z0-9_.-]+)\s+repo\b", text, re.IGNORECASE)
+    repo = None
+    if "noah" in low:
+        repo = "NOAH"
+    elif repo_match:
+        repo = repo_match.group(1)
+
+    if re.search(r"\b(list|show|what)\b.*\brepos?\b", low) or (
+        re.search(r"\brepos?\b", low) and username
+    ):
+        if username:
+            steps.append(
+                TaskStep(
+                    tool="github_list_repos",
+                    args={"username": username},
+                    description=_describe_step("github_list_repos", {"username": username}),
+                )
+            )
+    if "readme" in low:
+        if repo:
+            args = {
+                "owner": username or "HARI30015",
+                "repo": repo,
+                "path": "README.md",
+                "ref": "main",
+            }
+            steps.append(
+                TaskStep(
+                    tool="github_read_file", args=args, description=_describe_step("github_read_file", args)
+                )
+            )
+    if url_match:
+        args = {"url": url_match.group(0).rstrip(".,)")}
+        steps.append(
+            TaskStep(tool="web_fetch", args=args, description=_describe_step("web_fetch", args))
+        )
+
+    if not steps:
+        notes.append(
+            "I can't do that with the tools I have yet. This slice only has "
+            "read-only GitHub (list public repos, read a file from a public repo) "
+            "and fetching a public web page — no writes, no other accounts."
+        )
+    return steps, " ".join(notes)
+
+
+def plan_instruction(instruction):
+    """Ask Gemini for a plan; fall back to rules when no key is set."""
+    if not os.environ.get("GEMINI_API_KEY", ""):
+        return _rule_plan(instruction)
+    tool_list = "\n".join(
+        f"- {name}: {info['description']} Args: {json.dumps(info['args'])}"
+        for name, info in TOOLS.items()
+    )
+    prompt = (
+        "You are NOAH's planner. Break the user's instruction into a short list "
+        "of steps using ONLY these tools (all read-only):\n"
+        f"{tool_list}\n"
+        "Reply with JSON ONLY: a list of objects, each with keys "
+        '"tool", "args" (object), "needs_approval" (false — all tools here are '
+        'read-only), "description" (one short line). If the instruction needs '
+        "anything else, return an empty list. Do not invent tools.\n\n"
+        f"Instruction: {instruction}"
+    )
+    try:
+        reply, _model = ask_gemini(prompt)
+    except Exception as e:  # noqa: BLE001 - planner must not crash the request
+        steps, notes = _rule_plan(instruction)
+        notes.append(f"Gemini planner failed ({e}); used the rule planner instead.")
+        return steps, " ".join(notes)
+    reply = reply.strip()
+    if reply.startswith("```"):
+        reply = re.sub(r"^```[a-zA-Z]*\n?", "", reply)
+        reply = re.sub(r"\n?```$", "", reply)
+    try:
+        raw = json.loads(reply)
+    except json.JSONDecodeError:
+        steps, notes = _rule_plan(instruction)
+        notes.append("Gemini did not return a JSON plan; used the rule planner instead.")
+        return steps, " ".join(notes)
+    steps, notes = _validate_steps(raw)
+    if not steps and not notes:
+        notes.append("No usable steps could be planned from that instruction.")
+    return steps, " ".join(notes)
+
+
+def _verify_step(step, ran, result, error):
+    """Rule verifier: check the result against what the step asked for."""
+    if error is not None:
+        return "failed", str(error)
+    if not ran:
+        return "refused", "Step was not run."
+    if step.tool == "github_list_repos":
+        if isinstance(result, list) and result:
+            return "done", f"Listed {len(result)} public repos."
+        if isinstance(result, list):
+            return "unclear", "The user has no public repos to list."
+        return "unclear", "Unexpected result shape."
+    if step.tool == "github_read_file":
+        content = result.get("content", "") if isinstance(result, dict) else ""
+        if content.strip():
+            return "done", f"Read {len(content)} chars from {result.get('path', '?')}."
+        return "unclear", "The file came back empty."
+    if step.tool == "web_fetch":
+        if isinstance(result, dict) and (result.get("title") or result.get("text")):
+            return "done", f"Fetched {result.get('title') or result.get('url', '?')}."
+        return "unclear", "The page came back empty."
+    return "unclear", "No check defined for this tool."
+
+
+def _save_task(user_id, instruction, plan, results, status):
+    plan_json = json.dumps([s.model_dump() for s in plan])
+    results_json = json.dumps(results)
+    with get_db() as conn:
+        if USE_PG:
+            row = conn.execute(
+                f"INSERT INTO {TASKS_TABLE} (user_id, instruction, plan, results, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                (user_id, instruction, plan_json, results_json, status, now_iso()),
+            ).fetchone()
+            return row["id"]
+        cur = conn.execute(
+            f"INSERT INTO {TASKS_TABLE} (user_id, instruction, plan, results, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, instruction, plan_json, results_json, status, now_iso()),
+        )
+        return cur.lastrowid
+
+
+@app.post("/tasks/plan", response_model=PlanResponse)
+def tasks_plan(req: PlanRequest, user=Depends(get_current_user)):
+    instruction = req.instruction.strip()
+    if not instruction:
+        raise HTTPException(status_code=400, detail="Instruction is empty")
+    steps, note = plan_instruction(instruction)
+    return PlanResponse(instruction=instruction, steps=steps, note=note)
+
+
+@app.post("/tasks/run", response_model=RunResponse)
+def tasks_run(req: RunRequest, user=Depends(get_current_user)):
+    if not req.plan:
+        raise HTTPException(status_code=400, detail="Plan is empty — make a plan first")
+    step_results, verdicts = [], []
+    for i, step in enumerate(req.plan):
+        approved = req.approved or i in (req.approved_steps or [])
+        refused_reason = None
+        if step.tool not in TOOLS:
+            # Approval gate: unknown / write tools never run in this slice.
+            refused_reason = f"Tool {step.tool!r} is not available in this slice."
+        elif step.needs_approval and not approved:
+            refused_reason = "Step needs approval and was not approved."
+        if refused_reason is not None:
+            verdict, reason, result, error, ran = "refused", refused_reason, None, None, False
+        else:
+            try:
+                result, error, ran = run_tool(step.tool, step.args), None, True
+            except ToolError as e:
+                result, error, ran = None, str(e), True
+            except Exception as e:  # noqa: BLE001 - one bad step must not kill the run
+                result, error, ran = None, f"Unexpected error: {e}", True
+            verdict, reason = _verify_step(step, ran, result, error)
+            if error is not None:
+                reason = error
+        verdicts.append(verdict)
+        step_results.append(
+            StepResult(
+                index=i,
+                tool=step.tool,
+                args=step.args,
+                needs_approval=step.needs_approval,
+                ran=ran,
+                result=result if ran and error is None else None,
+                verdict=verdict,
+                reason=reason,
+            )
+        )
+    if all(v == "done" for v in verdicts):
+        status = "done"
+    elif any(v == "done" for v in verdicts):
+        status = "partial"
+    else:
+        status = "refused" if all(v == "refused" for v in verdicts) else "partial"
+    done = sum(1 for v in verdicts if v == "done")
+    summary = (
+        f"Checked {len(verdicts)} step(s): {done} done, "
+        f"{verdicts.count('failed')} failed, {verdicts.count('unclear')} unclear, "
+        f"{verdicts.count('refused')} refused."
+    )
+    task_id = _save_task(
+        user["id"],
+        req.instruction,
+        req.plan,
+        [s.model_dump() for s in step_results],
+        status,
+    )
+    return RunResponse(task_id=task_id, status=status, steps=step_results, summary=summary)
 
 
 # --- Frontend: serve the simple Step 1 page at http://localhost:8000/ ---------
