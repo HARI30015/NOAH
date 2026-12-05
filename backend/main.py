@@ -11,6 +11,10 @@ Secrets live ONLY in environment variables, never in this file:
                    gemini-2.5-* is retired for new users)
   NOAH_JWT_SECRET - optional, set a long random value in production
   NOAH_DB        - optional, path to the SQLite file (default: noah.db here)
+  DATABASE_URL   - optional; when set, auth + chat history live in
+                   PostgreSQL (Supabase) instead of SQLite, so logins
+                   survive Render redeploys. Without it, local SQLite
+                   behaviour is unchanged.
 """
 import hashlib
 import os
@@ -29,9 +33,19 @@ from pydantic import BaseModel
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR.parent / "frontend"
 DB_PATH = os.environ.get("NOAH_DB", str(BASE_DIR / "noah.db"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_PG = bool(DATABASE_URL)
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 JWT_SECRET = os.environ.get("NOAH_JWT_SECRET", "noah-dev-secret-change-me")
 JWT_ALGORITHM = "HS256"
+
+if USE_PG:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    IntegrityError = psycopg.IntegrityError
+else:
+    IntegrityError = sqlite3.IntegrityError
 
 app = FastAPI(title="NOAH", description="NOAH - public AI assistant, Step 1: login + chat")
 # Local frontend (plain HTML) calls this API from another port/file, so allow it.
@@ -44,27 +58,88 @@ app.add_middleware(
 )
 
 
-# --- Database (SQLite, one file, never committed) ----------------------------
+# --- Database ---------------------------------------------------------------
+# One small wrapper so SQLite (local) and PostgreSQL (Supabase, when
+# DATABASE_URL is set) look identical to the rest of the code:
+#   with get_db() as conn:
+#       row = conn.execute("SELECT ... WHERE id = ?", (user_id,)).fetchone()
+# Rows always come back as dicts; "?" placeholders are translated to "%s"
+# for Postgres. The `with` block commits on success, rolls back on error.
+class _Result:
+    """A cursor's rows, always as dicts, for either database."""
+
+    def __init__(self, cursor, is_pg):
+        self._cursor = cursor
+        self._pg = is_pg
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        if row is None:
+            return None
+        return row if self._pg else dict(row)
+
+    def fetchall(self):
+        rows = self._cursor.fetchall()
+        return list(rows) if self._pg else [dict(r) for r in rows]
+
+    @property
+    def lastrowid(self):
+        # SQLite only; Postgres uses RETURNING id instead (see signup).
+        return self._cursor.lastrowid
+
+
+class _Conn:
+    def __init__(self, raw, is_pg):
+        self._raw = raw
+        self._pg = is_pg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self._raw.commit()
+            else:
+                self._raw.rollback()
+        finally:
+            self._raw.close()
+        return False
+
+    def execute(self, sql, params=()):
+        if self._pg:
+            sql = sql.replace("?", "%s")
+            cursor = self._raw.cursor()
+        else:
+            cursor = self._raw.cursor()
+        cursor.execute(sql, params)
+        return _Result(cursor, self._pg)
+
+
 def get_db():
-    """Open a fresh SQLite connection. Each request gets its own."""
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+    """Open a fresh connection. Each request gets its own."""
+    if USE_PG:
+        raw = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        return _Conn(raw, True)
+    raw = sqlite3.connect(DB_PATH)
+    raw.row_factory = sqlite3.Row
+    return _Conn(raw, False)
 
 
 def init_db():
+    id_col = "id SERIAL PRIMARY KEY" if USE_PG else "id INTEGER PRIMARY KEY AUTOINCREMENT"
     with get_db() as conn:
         conn.execute(
-            """CREATE TABLE IF NOT EXISTS users (
-                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+            f"""CREATE TABLE IF NOT EXISTS users (
+                   {id_col},
                    email TEXT UNIQUE NOT NULL,
                    salt TEXT NOT NULL,
                    password_hash TEXT NOT NULL,
                    created_at TEXT NOT NULL)"""
         )
         conn.execute(
-            """CREATE TABLE IF NOT EXISTS messages (
-                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+            f"""CREATE TABLE IF NOT EXISTS messages (
+                   {id_col},
                    user_id INTEGER NOT NULL,
                    role TEXT NOT NULL,
                    content TEXT NOT NULL,
@@ -193,12 +268,20 @@ def signup(req: AuthRequest):
     salt, password_hash = hash_password(req.password)
     try:
         with get_db() as conn:
-            cur = conn.execute(
-                "INSERT INTO users (email, salt, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                (email, salt, password_hash, now_iso()),
-            )
-            user_id = cur.lastrowid
-    except sqlite3.IntegrityError:
+            if USE_PG:
+                row = conn.execute(
+                    "INSERT INTO users (email, salt, password_hash, created_at) "
+                    "VALUES (?, ?, ?, ?) RETURNING id",
+                    (email, salt, password_hash, now_iso()),
+                ).fetchone()
+                user_id = row["id"]
+            else:
+                cur = conn.execute(
+                    "INSERT INTO users (email, salt, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                    (email, salt, password_hash, now_iso()),
+                )
+                user_id = cur.lastrowid
+    except IntegrityError:
         raise HTTPException(status_code=400, detail="That email already has an account. Log in instead.")
     return AuthResponse(token=make_token(user_id, email), email=email)
 
