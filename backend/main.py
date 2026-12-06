@@ -18,6 +18,7 @@ Secrets live ONLY in environment variables, never in this file:
 """
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -122,12 +123,43 @@ class _Conn:
 
 def get_db():
     """Open a fresh connection. Each request gets its own."""
+    ensure_db()
     if USE_PG:
         raw = psycopg.connect(DATABASE_URL, row_factory=dict_row)
         return _Conn(raw, True)
     raw = sqlite3.connect(DB_PATH)
     raw.row_factory = sqlite3.Row
     return _Conn(raw, False)
+
+
+# The database may be briefly unreachable when the server starts (cold
+# Supabase project, slow DNS). A failed connection at import time used to
+# crash the whole server, so Render marked the deploy failed even though
+# the code was fine. Now startup never dies on the DB: init is retried on
+# the first request that needs it, and /health answers even while the DB
+# is still down.
+_DB_READY = False
+_DB_INITTING = False
+_log = logging.getLogger("noah")
+
+
+def ensure_db():
+    """Create tables if needed. Returns True when the DB is usable."""
+    global _DB_READY, _DB_INITTING
+    if _DB_READY or _DB_INITTING:
+        # _DB_INITTING: init_db() is already running further up the stack
+        # (get_db -> ensure_db -> init_db -> get_db); don't recurse.
+        return _DB_READY
+    _DB_INITTING = True
+    try:
+        init_db()
+    except Exception as exc:  # noqa: BLE001 - startup must not die on the DB
+        _log.warning("database init failed, will retry on next request: %s", exc)
+        return False
+    finally:
+        _DB_INITTING = False
+    _DB_READY = True
+    return True
 
 
 def init_db():
@@ -165,7 +197,7 @@ def init_db():
         )
 
 
-init_db()
+ensure_db()  # never crashes startup; retried on the first DB request
 
 
 def now_iso():
