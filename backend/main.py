@@ -140,12 +140,13 @@ def get_db():
 # is still down.
 _DB_READY = False
 _DB_INITTING = False
+_DB_LAST_ERROR = ""
 _log = logging.getLogger("noah")
 
 
 def ensure_db():
     """Create tables if needed. Returns True when the DB is usable."""
-    global _DB_READY, _DB_INITTING
+    global _DB_READY, _DB_INITTING, _DB_LAST_ERROR
     if _DB_READY or _DB_INITTING:
         # _DB_INITTING: init_db() is already running further up the stack
         # (get_db -> ensure_db -> init_db -> get_db); don't recurse.
@@ -154,11 +155,13 @@ def ensure_db():
     try:
         init_db()
     except Exception as exc:  # noqa: BLE001 - startup must not die on the DB
+        _DB_LAST_ERROR = str(exc)[:300]
         _log.warning("database init failed, will retry on next request: %s", exc)
         return False
     finally:
         _DB_INITTING = False
     _DB_READY = True
+    _DB_LAST_ERROR = ""
     return True
 
 
@@ -306,7 +309,14 @@ def ask_gemini(prompt):
 # --- Routes ---------------------------------------------------------------------
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "NOAH", "step": "1-login-chat"}
+    return {
+        "status": "ok",
+        "service": "NOAH",
+        "step": "1-login-chat",
+        "db": "ok" if _DB_READY else "down",
+        # last DB error only (no passwords or connection strings ever here)
+        "db_error": _DB_LAST_ERROR or None,
+    }
 
 
 @app.post("/auth/signup", response_model=AuthResponse)
