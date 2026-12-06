@@ -751,6 +751,7 @@ _STOPWORDS = {
     "new", "file", "issue", "title", "titled", "called", "kindly", "would",
     "could", "can", "will", "just", "here", "there", "org", "organisation",
     "organization", "account", "know", "say", "says", "put", "note", "down",
+    "got", "getting", "get",
     # "NOAH" is the product/repo name, never a GitHub username.
     "noah",
 }
@@ -803,7 +804,9 @@ _TLDS = {
 
 
 def _clean_url(u):
-    u = u.rstrip(".,")
+    # A trailing ? or ! is sentence punctuation, never part of the URL
+    # (a real query string never ends in a bare "?").
+    u = u.rstrip(".,?!")
     if u.endswith(")") and "(" not in u:
         u = u[:-1]
     return u
@@ -860,7 +863,9 @@ def _extract_username(norm):
             if _ok(m.group(1)):
                 return m.group(1)
     for m in re.finditer(
-        r"\b([a-z0-9][a-z0-9-]{0,38})(?:\s+(?:public|own|all|the))*\s+(?:repos?|repositories)\b",
+        # The optional ' covers "torvalds' repos" (trailing apostrophe,
+        # no s); "microsoft's repos" is caught by the 's pattern above.
+        r"\b([a-z0-9][a-z0-9-]{0,38})'?(?:\s+(?:public|own|all|the))*\s+(?:repos?|repositories)\b",
         norm,
     ):
         if _ok(m.group(1)):
@@ -885,6 +890,9 @@ def _extract_repo(norm):
         r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+(?:repo|repository)\b",
         r"\b(?:repo|repository)\s+([a-z0-9][a-z0-9_.-]{0,99})\b",
         r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+readme\b",
+        # "readme of NAOH" / "readme for neon-bay": the word after readme
+        # is the repo, not a username.
+        r"\breadme\s+(?:of|for)\s+([a-z0-9][a-z0-9_.-]{0,99})\b",
     ):
         for m in re.finditer(pattern, norm):
             if m.group(1) not in _STOPWORDS:
@@ -974,6 +982,11 @@ def _rule_plan(instruction):
     owner, repo = _extract_repo(norm)
     username = _extract_username(norm) or owner
     owner = owner or username or "HARI30015"
+    # A word that is the repo is never the username: "README of the NAOH
+    # repo" must not plan a list of user "naoh" or read from owner "naoh".
+    if username and repo and username.lower() == repo.lower():
+        username = None
+        owner = "HARI30015"
     if not repo and re.search(r"\bmy\b", norm):
         repo = "NOAH"
     path = _extract_path(norm)
@@ -1046,6 +1059,18 @@ def _rule_plan(instruction):
     # 6. Fetch a web page.
     elif url:
         args = {"url": url}
+        steps.append(
+            TaskStep(
+                tool="web_fetch", args=args,
+                description=_describe_step("web_fetch", args),
+            )
+        )
+    # 6.5. "the GitHub page for OWNER/REPO" — fetch that page. This must
+    # come before the username+github fallback below, or it plans a repo
+    # list instead of reading the page.
+    if not steps and "github" in norm and "page" in norm and owner and repo:
+        page_url = f"https://github.com/{owner}/{repo}"
+        args = {"url": page_url}
         steps.append(
             TaskStep(
                 tool="web_fetch", args=args,

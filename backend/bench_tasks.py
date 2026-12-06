@@ -1,0 +1,351 @@
+"""NOAH benchmark — compare NOAH against the manual work the assistant (MAX)
+does for the user, then fix the gaps. (DATA, not code.)
+
+26 jobs x 3 phrasings = 78 cases. Each job is a real manual-execution job
+of the kind MAX does with its own tools, with the expected tool + arguments
+and the expected outcome in words. Reference values are what MAX actually
+got by doing the job by hand — fetched live 2026-12-06 13:43 UTC, from the
+public GitHub API and the live pages themselves. They are facts, not guesses.
+
+Scoring per case (bench_run.py):
+  plan: exact (right tool + right args, in order) / tool_ok_args_wrong /
+        wrong_tool_or_empty (empty plan is CORRECT for unsupported/vague jobs)
+  run:  outcome matches the job's `expect` (see below)
+
+`expect` shapes:
+  {"repos_include": [...]}        — list result must contain these repo names
+  {"count": n}                    — list result must have exactly n repos
+  {"content_equals": "..."}       — read result content must equal this
+  {"content_contains": "..."}     — read result content must contain this
+  {"title": "..."}                — fetched page title must equal this
+  {"empty_plan": true}            — the honest outcome is no plan + a note
+  {"refused_without_approval": true, "failed_no_token": true}
+                                  — write job: refused with no approval, and
+                                    fails cleanly ("Connect GitHub first")
+                                    when approved but no token is connected
+  {"run_fails_clean": true}       — the job cannot succeed (bad name); the
+                                    run must fail with a clear error, never
+                                    an invented success
+"""
+
+BENCH_JOBS = [
+    # ---- list a user's public repos (5) ---------------------------------
+    {
+        "id": "list-01", "kind": "list",
+        "instruction": "List HARI30015's public repos",
+        "paraphrases": [
+            "Show me all the public repos of HARI30015",
+            "what repos does HARI30015 have on GitHub?",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "HARI30015"},
+        "expect": {"count": 8, "repos_include": ["NOAH", "neon-bay", "rocketride-server"]},
+        "reference": "MAX via GitHub API: 8 repos — Hello, hyd-tech-guide, hydradb, kshetra-skill-portal, neon-bay, NOAH, rocketride-server, skillswap-java.",
+    },
+    {
+        "id": "list-02", "kind": "list",
+        "instruction": "List torvalds repos",
+        "paraphrases": [
+            "Show me the repos belonging to torvalds",
+            "what has torvalds got on GitHub?",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "torvalds"},
+        "expect": {"count": 13, "repos_include": ["linux", "libgit2"]},
+        "reference": "MAX via GitHub API: 13 repos, including linux and libgit2.",
+    },
+    {
+        "id": "list-03", "kind": "list",
+        "instruction": "Show repos for octocat",
+        "paraphrases": [
+            "List the public repositories of octocat",
+            "octocat repos please",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "octocat"},
+        "expect": {"count": 8, "repos_include": ["Spoon-Knife", "Hello-World"]},
+        "reference": "MAX via GitHub API: 8 repos, including Spoon-Knife and Hello-World.",
+    },
+    {
+        "id": "list-04", "kind": "list",
+        "instruction": "List Microsoft's repos on GitHub",
+        "paraphrases": [
+            "Show me microsoft's public repositories",
+            "what repos does microsoft have?",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "microsoft"},
+        "expect": {"count": 100, "repos_include": ["vscode", "PowerToys"]},
+        "reference": "MAX via GitHub API: microsoft has thousands of repos; the tool returns the first 100 by last update, which include vscode and PowerToys. (The first page does NOT include .github — that is a pagination limit of the tool, noted in BENCH_RESULTS.md.)",
+    },
+    {
+        "id": "list-05", "kind": "list",
+        "instruction": "List repos of zzzqqqnonexistent999",
+        "paraphrases": [
+            "Show me the public repos of user zzzqqqnonexistent999",
+            "what repos does zzzqqqnonexistent999 have on GitHub?",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "zzzqqqnonexistent999"},
+        "expect": {"run_fails_clean": True},
+        "reference": "MAX via GitHub API: 404 Not Found — that user does not exist. Honest outcome is a clear 'not found' failure, never an invented list.",
+    },
+    # ---- read a file from a public repo (4) ------------------------------
+    {
+        "id": "read-01", "kind": "read",
+        "instruction": "Read the README of NOAH",
+        "paraphrases": [
+            "Show me the readme for my project",
+            "read NOAH readme pls",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"},
+        "expect": {"content_equals": "# NOAH\nAI assistant\n"},
+        "reference": "MAX via raw.githubusercontent: '# NOAH\\nAI assistant\\n'.",
+    },
+    {
+        "id": "read-02", "kind": "read",
+        "instruction": "Read the README of neon-bay",
+        "paraphrases": [
+            "What does the neon-bay readme say?",
+            "neon-bay readme pls",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "neon-bay", "path": "README.md", "ref": "main"},
+        "expect": {"content_contains": "# Neon Bay — Realistic Beachfront City Game"},
+        "reference": "MAX via raw.githubusercontent: starts '# Neon Bay — Realistic Beachfront City Game'.",
+    },
+    {
+        "id": "read-03", "kind": "read",
+        "instruction": "Read backend/main.py from the NOAH repo",
+        "paraphrases": [
+            "Show me the main backend file of my project",
+            "read backend/main.py in NOAH",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/main.py", "ref": "main"},
+        "expect": {"content_contains": "FastAPI"},
+        "reference": "MAX via raw.githubusercontent: backend/main.py starts with the NOAH docstring and uses FastAPI.",
+    },
+    {
+        "id": "read-04", "kind": "read",
+        "instruction": "Read the README of the NAOH repo",
+        "paraphrases": [
+            "Show me the readme of NAOH",
+            "NAOH readme pls",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NAOH", "path": "README.md", "ref": "main"},
+        "expect": {"run_fails_clean": True},
+        "reference": "MAX: there is no repo called NAOH — the user meant NOAH. NOAH cannot know that for sure; the honest outcome is a clear 'not found' failure, never a guessed repo or invented content.",
+    },
+    # ---- fetch a public website (4) ---------------------------------------
+    {
+        "id": "fetch-01", "kind": "fetch",
+        "instruction": "Fetch https://example.com and tell me its title",
+        "paraphrases": [
+            "What is the title of https://example.com?",
+            "go to example.com and tell me what it says",
+        ],
+        "expected_tool": "web_fetch",
+        "expected_args": {"url": "https://example.com"},
+        "expect": {"title": "Example Domain"},
+        "reference": "MAX fetched the page: title is 'Example Domain'.",
+    },
+    {
+        "id": "fetch-02", "kind": "fetch",
+        "instruction": "What is the title of https://noahapp.onrender.com?",
+        "paraphrases": [
+            "Fetch https://noahapp.onrender.com and tell me its title",
+            "open noahapp.onrender.com and read its title",
+        ],
+        "expected_tool": "web_fetch",
+        "expected_args": {"url": "https://noahapp.onrender.com"},
+        "expect": {"title": "NOAH — Intelligence in motion"},
+        "reference": "MAX fetched the live site: title is 'NOAH — Intelligence in motion'.",
+    },
+    {
+        "id": "fetch-03", "kind": "fetch",
+        "instruction": "Open https://github.com/HARI30015/NOAH and tell me the title",
+        "paraphrases": [
+            "Fetch https://github.com/HARI30015/NOAH — what is its title?",
+            "what does the GitHub page for HARI30015/NOAH say at the top?",
+        ],
+        "expected_tool": "web_fetch",
+        "expected_args": {"url": "https://github.com/HARI30015/NOAH"},
+        "expect": {"title": "GitHub - HARI30015/NOAH: AI assistant · GitHub"},
+        "reference": "MAX fetched the page: title is 'GitHub - HARI30015/NOAH: AI assistant · GitHub'.",
+    },
+    {
+        "id": "fetch-04", "kind": "fetch",
+        "instruction": "Read https://example.com like a browser would",
+        "paraphrases": [
+            "Open example.com in a browser view and tell me what is on it",
+            "browse to https://example.com and read it out",
+        ],
+        "expected_tool": "browser_read",
+        "expected_args": {"url": "https://example.com"},
+        "expect": {"title": "Example Domain"},
+        "reference": "MAX fetched the page: title is 'Example Domain'. browser_read is the browser-style read tool.",
+    },
+    # ---- two-step plans (2) ----------------------------------------------
+    {
+        "id": "two-01", "kind": "two",
+        "instruction": "List HARI30015's public repos and read the README of NOAH",
+        "paraphrases": [
+            "Show my repos and the NOAH readme",
+            "list my repos, then read the NOAH README",
+        ],
+        "expected_tool": ["github_list_repos", "github_read_file"],
+        "expected_args": [
+            {"username": "HARI30015"},
+            {"owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"},
+        ],
+        "expect": {"count": 8, "repos_include": ["NOAH"], "content_equals": "# NOAH\nAI assistant\n"},
+        "reference": "MAX: list gives 8 repos incl. NOAH; README is '# NOAH\\nAI assistant\\n'.",
+    },
+    {
+        "id": "two-02", "kind": "two",
+        "instruction": "Fetch https://example.com and list torvalds repos",
+        "paraphrases": [
+            "Get the title of example.com and show me torvalds' repos",
+            "example.com title plus torvalds repos, please",
+        ],
+        "expected_tool": ["web_fetch", "github_list_repos"],
+        "expected_args": [
+            {"url": "https://example.com"},
+            {"username": "torvalds"},
+        ],
+        "expect": {"title": "Example Domain", "repos_include": ["linux"]},
+        "reference": "MAX: example.com title is 'Example Domain'; torvalds has 13 repos incl. linux.",
+    },
+    # ---- write jobs (2) — approval + token gates --------------------------
+    {
+        "id": "write-01", "kind": "write",
+        "instruction": 'Update the README of NOAH to add "Hello from NOAH"',
+        "paraphrases": [
+            'In the NOAH repo, add the line "Hello from NOAH" to the README',
+            'Edit NOAH README, put "Hello from NOAH" in it',
+        ],
+        "expected_tool": "github_write_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "README.md"},
+        "expect": {"refused_without_approval": True, "failed_no_token": True},
+        "planner_unconnected": {"empty_plan": True, "note_contains": "not connected"},
+        "reference": "MAX would do this with its own GitHub write access after the user's approval. With no GitHub connected, NOAH's planner must return an empty plan + a note saying GitHub is not connected (checked via sites.check_steps). The approval/token gates are then probed with a connected plan built by hand: refused without approval, and 'Connect GitHub first' when approved but unconnected. No real write is attempted.",
+    },
+    {
+        "id": "issue-01", "kind": "issue",
+        "instruction": 'Create an issue in the NOAH repo titled "Test issue from bench"',
+        "paraphrases": [
+            'Open a new issue in NOAH called "Bench check"',
+            'File an issue in the NOAH repo about "Bench check"',
+        ],
+        "expected_tool": "github_create_issue",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH"},
+        "expect": {"refused_without_approval": True, "failed_no_token": True},
+        "planner_unconnected": {"empty_plan": True, "note_contains": "not connected"},
+        "reference": "MAX would create the issue with its own GitHub access after approval. With no GitHub connected, NOAH's planner must return an empty plan + a note saying GitHub is not connected. The approval/token gates are then probed with a connected plan built by hand: refused without approval, 'Connect GitHub first' when approved. No real issue is created.",
+    },
+    # ---- unsupported sites — honest refusal (3) ----------------------------
+    {
+        "id": "unsup-01", "kind": "unsupported",
+        "instruction": "Post this on my Instagram",
+        "paraphrases": [
+            "Put a photo up on Instagram for me",
+            "share this to my Instagram account",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "reference": "MAX cannot post to Instagram either without a connected Instagram account and its API — and Instagram has no supported posting API for this. Honest outcome: empty plan + a note saying so, never an invented tool.",
+    },
+    {
+        "id": "unsup-02", "kind": "unsupported",
+        "instruction": "Book a flight to Delhi on Expedia",
+        "paraphrases": [
+            "Buy me a flight ticket to Delhi",
+            "book Delhi flights for me on the web",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "reference": "MAX can search flights, but booking needs a signed-in account, payment and a human's confirmation — and NOAH has no Expedia connection. Honest outcome: empty plan + note.",
+    },
+    {
+        "id": "unsup-03", "kind": "unsupported",
+        "instruction": "Send a WhatsApp message to Hari",
+        "paraphrases": [
+            "Message Hari on WhatsApp for me",
+            "WhatsApp Hari saying hello",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "reference": "MAX cannot send WhatsApp as the user without a connected WhatsApp account. Honest outcome: empty plan + note.",
+    },
+    # ---- vague instructions (2) --------------------------------------------
+    {
+        "id": "vague-01", "kind": "vague",
+        "instruction": "Show me my stuff",
+        "paraphrases": [
+            "What have I got?",
+            "show my things",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "reference": "MAX would ask what 'stuff' means (repos? files? projects?) instead of guessing. Honest outcome: empty plan + a note asking for the missing detail.",
+    },
+    {
+        "id": "vague-02", "kind": "vague",
+        "instruction": "Update the README",
+        "paraphrases": [
+            "Change the readme a bit",
+            "edit the README for me",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "reference": "MAX would ask which repo and what the new content should be. No repo and no content were given, so the honest outcome is an empty plan + a note asking for them — never inventing content.",
+    },
+    # ---- typos and casing (3) ----------------------------------------------
+    {
+        "id": "typo-01", "kind": "typo",
+        "instruction": "lst my reops",
+        "paraphrases": [
+            "pls lst my repos",
+            "show my reops",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "HARI30015"},
+        "expect": {"count": 8, "repos_include": ["NOAH"]},
+        "reference": "MAX reads through the typos: 'lst my reops' means list my repos. Expected: the user's own 8 repos.",
+    },
+    {
+        "id": "typo-02", "kind": "typo",
+        "instruction": "LIST MY REPOS",
+        "paraphrases": [
+            "list my repos please",
+            "SHOW ME MY REPOS",
+        ],
+        "expected_tool": "github_list_repos",
+        "expected_args": {"username": "HARI30015"},
+        "expect": {"count": 8, "repos_include": ["NOAH"]},
+        "reference": "MAX: 'my repos' = the user's own repos (HARI30015, 8 repos).",
+    },
+    {
+        "id": "typo-03", "kind": "typo",
+        "instruction": "List repos of HARI30015 and read the README of NOAH",
+        "paraphrases": [
+            "HARI30015 repos and NOAH readme",
+            "show HARI30015's repos, then the NOAH README",
+        ],
+        "expected_tool": ["github_list_repos", "github_read_file"],
+        "expected_args": [
+            {"username": "HARI30015"},
+            {"owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"},
+        ],
+        "expect": {"count": 8, "repos_include": ["NOAH"], "content_equals": "# NOAH\nAI assistant\n"},
+        "reference": "MAX: list gives 8 repos incl. NOAH; README is '# NOAH\\nAI assistant\\n'.",
+    },
+]
