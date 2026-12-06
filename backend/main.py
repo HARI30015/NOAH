@@ -1,9 +1,11 @@
-"""NOAH - Step 1 backend: login + chat. Step 2a: manual execution (first slice).
+"""NOAH - Step 1 backend: login + chat. Step 2b: GitHub write.
 
 Step 1: auth, Gemini chat, history. Step 2a adds a planner (/tasks/plan),
 read-only tools (/tasks/run) behind an approval gate, a verifier, and a
-tasks table. First field: GitHub read-only + website fetch. No write tools
-in this slice, no GitHub token anywhere.
+tasks table. Step 2b adds GitHub write: per-user GitHub tokens, stored
+encrypted (Fernet, key from NOAH_JWT_SECRET), plus github_write_file and
+github_create_issue — both always approval-gated and verified by reading
+back. A token is never returned by any endpoint and never logged.
 
 Secrets live ONLY in environment variables, never in this file:
   GEMINI_API_KEY - your free Gemini key from Google AI Studio
@@ -16,6 +18,7 @@ Secrets live ONLY in environment variables, never in this file:
                    survive Render redeploys. Without it, local SQLite
                    behaviour is unchanged.
 """
+import base64
 import hashlib
 import json
 import logging
@@ -232,6 +235,20 @@ def init_db():
                    created_at TEXT NOT NULL,
                    FOREIGN KEY (user_id) REFERENCES users (id))"""
         )
+        # Step 2b: one row per connected account (GitHub token, encrypted).
+        # The token is stored ONLY as Fernet ciphertext; the key is derived
+        # from NOAH_JWT_SECRET, so a database leak alone reveals no tokens.
+        connections_table = "user_connections" if USE_PG else "connections"
+        conn.execute(
+            f"""CREATE TABLE IF NOT EXISTS {connections_table} (
+                   {id_col},
+                   user_id INTEGER NOT NULL,
+                   provider TEXT NOT NULL,
+                   token_enc TEXT NOT NULL,
+                   created_at TEXT NOT NULL,
+                   FOREIGN KEY (user_id) REFERENCES users (id),
+                   UNIQUE (user_id, provider))"""
+        )
 
 
 ensure_db()  # never crashes startup; retried on the first DB request
@@ -283,6 +300,113 @@ def save_message(user_id, role, content):
             "INSERT INTO messages (user_id, role, content, created_at) VALUES (?, ?, ?, ?)",
             (user_id, role, content, now_iso()),
         )
+
+
+# --- Step 2b: GitHub connections (per user, token encrypted) ------------------
+# A user's GitHub token is stored ONLY as Fernet ciphertext. The key is
+# derived from NOAH_JWT_SECRET (SHA-256, base64-url) — the raw token never
+# touches the database, a log, or any API response. Changing
+# NOAH_JWT_SECRET invalidates stored tokens (users reconnect); that is
+# intended — a leaked database alone must not reveal tokens.
+CONNECTIONS_TABLE = "user_connections" if USE_PG else "connections"
+
+
+def _fernet():
+    from cryptography.fernet import Fernet
+
+    key = base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode()).digest())
+    return Fernet(key)
+
+
+def _encrypt_token(token):
+    return _fernet().encrypt(token.encode()).decode()
+
+
+def _decrypt_token(token_enc):
+    try:
+        return _fernet().decrypt(token_enc.encode()).decode()
+    except Exception:
+        # Wrong key (secret rotated) or corrupt value: treat as no token.
+        return None
+
+
+def _save_connection(user_id, provider, token):
+    token_enc = _encrypt_token(token)
+    with get_db() as conn:
+        existing = conn.execute(
+            f"SELECT id FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
+            (user_id, provider),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                f"UPDATE {CONNECTIONS_TABLE} SET token_enc = ?, created_at = ? WHERE id = ?",
+                (token_enc, now_iso(), existing["id"]),
+            )
+        else:
+            conn.execute(
+                f"INSERT INTO {CONNECTIONS_TABLE} (user_id, provider, token_enc, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (user_id, provider, token_enc, now_iso()),
+            )
+
+
+def _get_connection_token(user_id, provider):
+    """Decrypted token for this user, or None when not connected."""
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT token_enc FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
+            (user_id, provider),
+        ).fetchone()
+    if row is None:
+        return None
+    return _decrypt_token(row["token_enc"])
+
+
+def _list_connections(user_id):
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT provider, created_at FROM {CONNECTIONS_TABLE} WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    return [{"provider": r["provider"], "created_at": r["created_at"]} for r in rows]
+
+
+def _delete_connection(user_id, provider):
+    with get_db() as conn:
+        conn.execute(
+            f"DELETE FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
+            (user_id, provider),
+        )
+
+
+def _validate_github_token(token):
+    """Check a GitHub token against api.github.com/user. Returns the login.
+
+    Raises ValueError when the token does not work. The token is sent only
+    to api.github.com and never logged.
+    """
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(
+        "https://api.github.com/user",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "NOAH/2b",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError:
+        raise ValueError("That token did not work — check it and try again.")
+    except Exception as e:  # noqa: BLE001 - network failure is also "did not work"
+        raise ValueError(f"Could not check the token with GitHub: {e}")
+    login = data.get("login")
+    if not login:
+        raise ValueError("That token did not work — check it and try again.")
+    return login
 
 
 # --- Request / response shapes ------------------------------------------------
@@ -389,6 +513,56 @@ def login(req: AuthRequest):
     return AuthResponse(token=make_token(row["id"], email), email=email)
 
 
+class ConnectionRequest(BaseModel):
+    token: str
+
+
+class ConnectionResponse(BaseModel):
+    provider: str
+    created_at: str
+    github_login: str | None = None
+    connected: bool = True
+
+
+@app.post("/connections/github", response_model=ConnectionResponse)
+def connect_github(req: ConnectionRequest, user=Depends(get_current_user)):
+    """Save the user's own GitHub token (validated first, stored encrypted).
+
+    The token is checked against api.github.com/user and only saved when
+    GitHub accepts it. No token value is ever returned.
+    """
+    token = (req.token or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Paste a GitHub token first")
+    try:
+        login = _validate_github_token(token)
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    _save_connection(user["id"], "github", token)
+    created = _list_connections(user["id"])
+    created_at = next(
+        (c["created_at"] for c in created if c["provider"] == "github"), now_iso()
+    )
+    return ConnectionResponse(
+        provider="github", created_at=created_at, github_login=login, connected=True
+    )
+
+
+@app.get("/connections")
+def list_connections(user=Depends(get_current_user)):
+    """What this user has connected — provider + date only, never a token."""
+    return _list_connections(user["id"])
+
+
+@app.delete("/connections/github", response_model=ConnectionResponse)
+def disconnect_github(user=Depends(get_current_user)):
+    """Forget the saved GitHub token. Idempotent: also fine when none is saved."""
+    _delete_connection(user["id"], "github")
+    return ConnectionResponse(
+        provider="github", created_at="", github_login=None, connected=False
+    )
+
+
 @app.get("/auth/me")
 def me(user=Depends(get_current_user)):
     return {"id": user["id"], "email": user["email"]}
@@ -441,7 +615,10 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
 # Planner -> approval gate -> read-only tools -> verifier. Nothing is
 # executed by /tasks/plan; /tasks/run executes read-only steps only, and a
 # step marked needs_approval runs only when the caller approves that step.
-# There are no write tools in this slice, so a write step is always refused.
+# Step 2b adds GitHub write tools (github_write_file, github_create_issue):
+# they need the user's connected GitHub token and are ALWAYS approval-gated
+# (forced in _validate_steps and again in tasks_run), then verified by
+# reading the result back from GitHub.
 
 TASKS_TABLE = "noah_tasks" if USE_PG else "tasks"
 
@@ -499,7 +676,23 @@ def _describe_step(tool, args):
         )
     if tool == "web_fetch":
         return f"Fetch {args.get('url', '?')}"
+    if tool == "github_write_file":
+        return (
+            f"Write {args.get('path', '?')} in "
+            f"{args.get('owner', '?')}/{args.get('repo', '?')} "
+            f"(branch {args.get('branch', 'main')}) — WRITES to GitHub"
+        )
+    if tool == "github_create_issue":
+        return (
+            f"Create issue {args.get('title', '?')!r} in "
+            f"{args.get('owner', '?')}/{args.get('repo', '?')} — WRITES to GitHub"
+        )
     return f"{tool} {args}"
+
+
+def _is_write_tool(tool):
+    """Write tools are always approval-gated, whatever the plan says."""
+    return bool(TOOLS.get(tool, {}).get("needs_approval", False))
 
 
 def _validate_steps(raw_steps):
@@ -525,7 +718,9 @@ def _validate_steps(raw_steps):
             TaskStep(
                 tool=tool,
                 args=args,
-                needs_approval=bool(raw.get("needs_approval", False)),
+                # Write tools are ALWAYS approval-gated, even if the planner
+                # (or a crafted plan) says otherwise.
+                needs_approval=_is_write_tool(tool) or bool(raw.get("needs_approval", False)),
                 description=raw.get("description") or _describe_step(tool, args),
             )
         )
@@ -543,7 +738,9 @@ def _rule_plan(instruction):
     username = None
     if "hari" in low:
         username = "HARI30015"
-    elif user_match:
+    elif user_match and user_match.group(1).lower() != "noah":
+        # "of NOAH" names the repo, not a user — never treat the repo name
+        # as a GitHub username, or every step points at NOAH/NOAH.
         username = user_match.group(1)
     repo_match = re.search(r"\b([A-Za-z0-9_.-]+)\s+repo\b", text, re.IGNORECASE)
     repo = None
@@ -582,11 +779,61 @@ def _rule_plan(instruction):
             TaskStep(tool="web_fetch", args=args, description=_describe_step("web_fetch", args))
         )
 
+    # Step 2b (write tools): always approval-gated. Content comes from a
+    # quoted string in the instruction; without one the step is still
+    # planned (needs_approval=true) but the tool refuses at run time and
+    # says what to add — the planner never invents file content.
+    quoted = re.search(r'"([^"]+)"', text)
+    if repo and "issue" in low and re.search(r"\b(create|open|file|new)\b", low):
+        if quoted:
+            title = quoted.group(1)
+        else:
+            title = re.sub(
+                r"(?i)^.*?\bissue\b\s*(in|on|for|to|about)?\s*", "", text
+            ).strip() or text
+        args = {
+            "owner": username or "HARI30015",
+            "repo": repo,
+            "title": title,
+            "body": "",
+        }
+        steps.append(
+            TaskStep(
+                tool="github_create_issue",
+                args=args,
+                needs_approval=True,
+                description=_describe_step("github_create_issue", args),
+            )
+        )
+    if repo and "readme" in low and re.search(r"\b(update|write|edit|change|add)\b", low):
+        args = {
+            "owner": username or "HARI30015",
+            "repo": repo,
+            "path": "README.md",
+            "content": quoted.group(1) if quoted else None,
+            "message": "Update README via NOAH",
+            "branch": "main",
+        }
+        steps.append(
+            TaskStep(
+                tool="github_write_file",
+                args=args,
+                needs_approval=True,
+                description=_describe_step("github_write_file", args),
+            )
+        )
+        if not quoted:
+            notes.append(
+                "No new content was given for the README write — put the exact "
+                'line in quotes, e.g. update the README to add "Hello from NOAH".'
+            )
+
     if not steps:
         notes.append(
-            "I can't do that with the tools I have yet. This slice only has "
-            "read-only GitHub (list public repos, read a file from a public repo) "
-            "and fetching a public web page — no writes, no other accounts."
+            "I can't do that with the tools I have yet. This slice has "
+            "read-only GitHub (list public repos, read a file from a public repo), "
+            "fetching a public web page, and — with GitHub connected and your "
+            "approval — writing a file or creating an issue in a repo."
         )
     return steps, " ".join(notes)
 
@@ -597,16 +844,24 @@ def plan_instruction(instruction):
         return _rule_plan(instruction)
     tool_list = "\n".join(
         f"- {name}: {info['description']} Args: {json.dumps(info['args'])}"
+        + (
+            " READ-ONLY."
+            if info.get("read_only")
+            else " WRITES to GitHub — set needs_approval to true, always."
+        )
         for name, info in TOOLS.items()
     )
     prompt = (
         "You are NOAH's planner. Break the user's instruction into a short list "
-        "of steps using ONLY these tools (all read-only):\n"
+        "of steps using ONLY these tools:\n"
         f"{tool_list}\n"
         "Reply with JSON ONLY: a list of objects, each with keys "
-        '"tool", "args" (object), "needs_approval" (false — all tools here are '
-        'read-only), "description" (one short line). If the instruction needs '
-        "anything else, return an empty list. Do not invent tools.\n\n"
+        '"tool", "args" (object), "needs_approval" (true for github_write_file '
+        'and github_create_issue, false for the read-only tools), '
+        '"description" (one short line). For github_write_file, "content" must '
+        "be the FULL new file content and \"message\" a short commit message. "
+        "If the instruction needs anything else, return an empty list. "
+        "Do not invent tools.\n\n"
         f"Instruction: {instruction}"
     )
     try:
@@ -631,8 +886,13 @@ def plan_instruction(instruction):
     return steps, " ".join(notes)
 
 
-def _verify_step(step, ran, result, error):
-    """Rule verifier: check the result against what the step asked for."""
+def _verify_step(step, ran, result, error, github_token=None):
+    """Rule verifier: check the result against what the step asked for.
+
+    Write steps are verified by reading the result back from GitHub:
+    a written file must read back byte-identical, a created issue must
+    exist under its number.
+    """
     if error is not None:
         return "failed", str(error)
     if not ran:
@@ -652,6 +912,60 @@ def _verify_step(step, ran, result, error):
         if isinstance(result, dict) and (result.get("title") or result.get("text")):
             return "done", f"Fetched {result.get('title') or result.get('url', '?')}."
         return "unclear", "The page came back empty."
+    if step.tool == "github_write_file":
+        if not isinstance(result, dict) or not result.get("commit_sha"):
+            return "failed", "GitHub did not return a commit for the write."
+        sha_short = (result.get("commit_sha") or "")[:7]
+        try:
+            from tools import github_read_file_content
+
+            back = github_read_file_content(
+                result["owner"],
+                result["repo"],
+                result["path"],
+                result.get("branch", "main"),
+                token=github_token,
+            )
+        except Exception as e:  # noqa: BLE001 - read-back failure is a verdict, not a crash
+            return (
+                "unclear",
+                f"Wrote {result['path']} (commit {sha_short}), but reading it "
+                f"back failed: {e}",
+            )
+        expected = (step.args or {}).get("content", "")
+        if back == expected:
+            return (
+                "done",
+                f"Wrote {result['path']} and read it back — exact match "
+                f"(commit {sha_short}).",
+            )
+        return (
+            "failed",
+            "Wrote the file, but the content read back does not match what "
+            "was written.",
+        )
+    if step.tool == "github_create_issue":
+        if not isinstance(result, dict) or not result.get("number"):
+            return "failed", "GitHub did not return an issue number."
+        try:
+            from tools import github_get_issue
+
+            back = github_get_issue(
+                result["owner"], result["repo"], result["number"], token=github_token
+            )
+        except Exception as e:  # noqa: BLE001 - read-back failure is a verdict, not a crash
+            return (
+                "unclear",
+                f"Created issue #{result['number']}, but reading it back "
+                f"failed: {e}",
+            )
+        if back.get("number") == result["number"]:
+            return (
+                "done",
+                f"Created issue #{result['number']} and read it back: "
+                f"{back.get('title', '')!r}.",
+            )
+        return "failed", "Created the issue, but it could not be read back."
     return "unclear", "No check defined for this tool."
 
 
@@ -687,25 +1001,30 @@ def tasks_plan(req: PlanRequest, user=Depends(get_current_user)):
 def tasks_run(req: RunRequest, user=Depends(get_current_user)):
     if not req.plan:
         raise HTTPException(status_code=400, detail="Plan is empty — make a plan first")
+    # The user's own GitHub token, decrypted once per run. It is passed to
+    # write tools only, never stored in the plan or the saved task record.
+    github_token = _get_connection_token(user["id"], "github")
     step_results, verdicts = [], []
     for i, step in enumerate(req.plan):
         approved = req.approved or i in (req.approved_steps or [])
         refused_reason = None
         if step.tool not in TOOLS:
-            # Approval gate: unknown / write tools never run in this slice.
-            refused_reason = f"Tool {step.tool!r} is not available in this slice."
-        elif step.needs_approval and not approved:
+            refused_reason = f"Tool {step.tool!r} is not available."
+        elif (step.needs_approval or _is_write_tool(step.tool)) and not approved:
+            # Approval gate, enforced twice: the plan flags write steps, and
+            # this check re-derives it from the tool itself, so a crafted
+            # plan with needs_approval=false still cannot run a write.
             refused_reason = "Step needs approval and was not approved."
         if refused_reason is not None:
             verdict, reason, result, error, ran = "refused", refused_reason, None, None, False
         else:
             try:
-                result, error, ran = run_tool(step.tool, step.args), None, True
+                result, error, ran = run_tool(step.tool, step.args, token=github_token), None, True
             except ToolError as e:
                 result, error, ran = None, str(e), True
             except Exception as e:  # noqa: BLE001 - one bad step must not kill the run
                 result, error, ran = None, f"Unexpected error: {e}", True
-            verdict, reason = _verify_step(step, ran, result, error)
+            verdict, reason = _verify_step(step, ran, result, error, github_token=github_token)
             if error is not None:
                 reason = error
         verdicts.append(verdict)
