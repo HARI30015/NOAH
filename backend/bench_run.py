@@ -179,6 +179,13 @@ def _check_expect(job, step_results):
             return False, "no page title came back"
         if titles[0] != expect["title"]:
             return False, f"title was {titles[0]!r}, expected {expect['title']!r}"
+    if "titles" in expect:
+        # Multi-page research jobs: every expected title must come back
+        # from some fetched page (order-insensitive).
+        titles = [r.get("title", "") for r in results if isinstance(r, dict) and "title" in r]
+        missing = [t for t in expect["titles"] if t not in titles]
+        if missing:
+            return False, f"titles missing {missing}, got {titles}"
     if any(s["verdict"] == "failed" for s in step_results):
         return False, f"a step failed: {[(s['tool'], s['reason'][:80]) for s in step_results if s['verdict'] == 'failed']}"
     return True, "outcome matches the reference"
@@ -249,6 +256,13 @@ def run_bench():
                 if steps:
                     step_results = _run_steps(steps, approved_steps=[])
                     run_ok, run_detail = _check_expect(job, step_results)
+            # Some jobs also require the plan note to say the right thing
+            # (e.g. "Supabase" for a missing data tool, "chat" for an
+            # answer that belongs in chat).
+            if job.get("note_contains") and job["note_contains"].lower() not in (note or "").lower():
+                run_ok, run_detail = False, (
+                    f"note did not contain {job['note_contains']!r}: {note[:120]!r}"
+                )
             plan_counts[plan_verdict] += 1
             if plan_verdict == "exact" and run_ok:
                 passed += 1

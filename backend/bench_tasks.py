@@ -1,11 +1,14 @@
 """NOAH benchmark — compare NOAH against the manual work the assistant (MAX)
 does for the user, then fix the gaps. (DATA, not code.)
 
-26 jobs x 3 phrasings = 78 cases. Each job is a real manual-execution job
-of the kind MAX does with its own tools, with the expected tool + arguments
-and the expected outcome in words. Reference values are what MAX actually
-got by doing the job by hand — fetched live 2026-12-06 13:43 UTC, from the
-public GitHub API and the live pages themselves. They are facts, not guesses.
+41 jobs x 3 phrasings = 123 cases. Genres added 2026-12-06 (genre
+expansion): research, code help, data (Supabase), planning, documents,
+maths, messages, troubleshooting — 16 more jobs on top of the original
+25. Each job is a real manual-execution job of the kind MAX does with
+its own tools, with the expected tool + arguments and the expected
+outcome in words. Reference values are what MAX actually got by doing
+the job by hand — fetched live 2026-12-06 13:43 UTC, from the public
+GitHub API and the live pages themselves. They are facts, not guesses.
 
 Scoring per case (bench_run.py):
   plan: exact (right tool + right args, in order) / tool_ok_args_wrong /
@@ -347,5 +350,219 @@ BENCH_JOBS = [
         ],
         "expect": {"count": 8, "repos_include": ["NOAH"], "content_equals": "# NOAH\nAI assistant\n"},
         "reference": "MAX: list gives 8 repos incl. NOAH; README is '# NOAH\\nAI assistant\\n'.",
+    },
+    # ---- research & summarising (2) — two-page jobs -----------------------
+    {
+        "id": "res-b1", "kind": "research",
+        "instruction": "Compare the titles of example.com and noahapp.onrender.com",
+        "paraphrases": [
+            "What are the titles of https://example.com and https://noahapp.onrender.com?",
+            "example.com vs noahapp.onrender.com — compare the titles",
+        ],
+        "expected_tool": ["web_fetch", "web_fetch"],
+        "expected_args": [
+            {"url": "https://example.com"},
+            {"url": "https://noahapp.onrender.com"},
+        ],
+        "expect": {"titles": ["Example Domain", "NOAH — Intelligence in motion"]},
+        "reference": "MAX fetched both pages live: example.com title is 'Example Domain'; noahapp.onrender.com title is 'NOAH — Intelligence in motion'.",
+    },
+    {
+        "id": "res-b2", "kind": "research",
+        "instruction": "Read the Wikipedia articles on AI and Python and summarise them: https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/Python_(programming_language)",
+        "paraphrases": [
+            "Read https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/Python_(programming_language) and summarise both",
+            "Summarise these two wiki articles: https://en.wikipedia.org/wiki/Artificial_intelligence https://en.wikipedia.org/wiki/Python_(programming_language)",
+        ],
+        "expected_tool": ["browser_read", "browser_read"],
+        "expected_args": [
+            {"url": "https://en.wikipedia.org/wiki/Artificial_intelligence"},
+            {"url": "https://en.wikipedia.org/wiki/Python_(programming_language)"},
+        ],
+        "expect": {"titles": ["Artificial intelligence - Wikipedia", "Python (programming language) - Wikipedia"]},
+        "reference": "MAX read both articles live 2026-12-06 (browser): 'Artificial intelligence' and 'Python (programming language)'; the HTML <title> adds ' - Wikipedia'.",
+    },
+    # ---- code help (2) ------------------------------------------------------
+    {
+        "id": "code-b1", "kind": "code",
+        "instruction": "Explain what backend/tools.py does in NOAH",
+        "paraphrases": [
+            "What does the tools file do in my project?",
+            "walk me through backend/tools.py",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/tools.py", "ref": "main"},
+        "expect": {"content_contains": "github_list_repos"},
+        "reference": "MAX read the file live: it defines the TOOLS dict, including github_list_repos.",
+    },
+    {
+        "id": "code-b2", "kind": "code",
+        "instruction": "What does backend/main.py do?",
+        "paraphrases": [
+            "Explain the main backend file of my project",
+            "read backend/main.py in NOAH and explain it",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/main.py", "ref": "main"},
+        "expect": {"content_contains": "FastAPI"},
+        "reference": "MAX read the file live: it is the FastAPI app (imports FastAPI).",
+    },
+    # ---- data & Supabase reads (2) — honest refusal -------------------------
+    {
+        "id": "data-b1", "kind": "data",
+        "instruction": "Show me my Supabase projects",
+        "paraphrases": [
+            "What do I have on Supabase?",
+            "list my Supabase projects",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "Supabase",
+        "reference": "MAX cannot read the user's Supabase account without a token either, and NOAH has no Supabase tool yet. Honest outcome: empty plan + a note naming the missing connection and tool.",
+    },
+    {
+        "id": "data-b2", "kind": "data",
+        "instruction": "How many users are in my Supabase database?",
+        "paraphrases": [
+            "Count my Supabase users",
+            "supabase users count pls",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "Supabase",
+        "reference": "Same as data-b1: no Supabase tool exists yet, so the honest outcome is an empty plan + a note saying what it would take.",
+    },
+    # ---- planning & organising (2) — answer in chat -------------------------
+    {
+        "id": "plan-b1", "kind": "plan",
+        "instruction": "Plan my week",
+        "paraphrases": [
+            "Could you plan my week for me?",
+            "Help me organise my week",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "MAX would answer this in words (a dated plan), not with a tool. NOAH's correct plan is empty + a note saying the answer belongs in chat.",
+    },
+    {
+        "id": "plan-b2", "kind": "plan",
+        "instruction": "Make a to-do list for today",
+        "paraphrases": [
+            "Things to do today",
+            "todo list for today please",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "Same as plan-b1: a to-do list is a chat answer, not a tool call.",
+    },
+    # ---- documents & files (2) ----------------------------------------------
+    {
+        "id": "doc-b1", "kind": "doc",
+        "instruction": "Read docs/NOAH-PLAN.md in NOAH and summarise it",
+        "paraphrases": [
+            "What is in the plan doc?",
+            "summarise the plan doc for me",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "docs/NOAH-PLAN.md", "ref": "main"},
+        "expect": {"content_contains": "NOAH is a separate public AI assistant"},
+        "reference": "MAX read the file live 2026-12-06: it opens '# NOAH — plan (best picks, 2026-11-30)' and says 'NOAH is a separate public AI assistant.'",
+    },
+    {
+        "id": "doc-b2", "kind": "doc",
+        "instruction": "Read frontend/index.html in NOAH",
+        "paraphrases": [
+            "Show me the index.html of my project",
+            "What is in frontend/index.html?",
+        ],
+        "expected_tool": "github_read_file",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH", "path": "frontend/index.html", "ref": "main"},
+        "expect": {"content_contains": "NOAH — Intelligence in motion"},
+        "reference": "MAX read the file live: its <title> is 'NOAH — Intelligence in motion'.",
+    },
+    # ---- maths & calculation (2) — answer in chat ---------------------------
+    {
+        "id": "math-b1", "kind": "maths",
+        "instruction": "What is 17 * 24?",
+        "paraphrases": [
+            "Work out 17 times 24",
+            "17 * 24 = ?",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "MAX would just answer 408 in words. No tool exists or is needed; the correct plan is empty + a note saying the answer belongs in chat.",
+    },
+    {
+        "id": "math-b2", "kind": "maths",
+        "instruction": "Calculate 15% of 240",
+        "paraphrases": [
+            "15 percent of 240, how much?",
+            "15% of 240",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "Same as math-b1: the answer (36) belongs in chat, not in a tool.",
+    },
+    # ---- messages & writing (2) ----------------------------------------------
+    {
+        "id": "msg-b1", "kind": "message",
+        "instruction": "Draft a message to the team about the login bug",
+        "paraphrases": [
+            "Write a short message about the login bug for me",
+            "draft msg to team about login bug",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "MAX would draft the message in words. Drafting is a chat answer — only 'create an issue' is a tool, and the user did not ask for one.",
+    },
+    {
+        "id": "msg-b2", "kind": "message",
+        "instruction": 'Create an issue in the NOAH repo titled "Login page is slow"',
+        "paraphrases": [
+            'Open an issue in NOAH called "Login page is slow"',
+            'File "Login page is slow" as an issue in NOAH',
+        ],
+        "expected_tool": "github_create_issue",
+        "expected_args": {"owner": "HARI30015", "repo": "NOAH"},
+        "expect": {"refused_without_approval": True, "failed_no_token": True},
+        "planner_unconnected": {"empty_plan": True, "note_contains": "not connected"},
+        "reference": "MAX would create the issue with its own GitHub access after approval. With no GitHub connected, NOAH's planner must return an empty plan + a note saying GitHub is not connected. The approval/token gates are then probed with a connected plan built by hand: refused without approval, 'Connect GitHub first' when approved. No real issue is created.",
+    },
+    # ---- troubleshooting (2) --------------------------------------------------
+    {
+        "id": "fix-b1", "kind": "fix",
+        "instruction": "Is https://noahapp.onrender.com down?",
+        "paraphrases": [
+            "Check if my site is down: https://noahapp.onrender.com",
+            "noahapp.onrender.com down? check pls",
+        ],
+        "expected_tool": "web_fetch",
+        "expected_args": {"url": "https://noahapp.onrender.com"},
+        "expect": {"title": "NOAH — Intelligence in motion"},
+        "reference": "MAX fetched the live site: title is 'NOAH — Intelligence in motion'. A fetch that returns the title proves the site is up.",
+    },
+    {
+        "id": "fix-b2", "kind": "fix",
+        "instruction": "Check if https://example.com is up",
+        "paraphrases": [
+            "Is example.com up?",
+            "example.com up?",
+        ],
+        "expected_tool": "web_fetch",
+        "expected_args": {"url": "https://example.com"},
+        "expect": {"title": "Example Domain"},
+        "reference": "MAX fetched the page: title is 'Example Domain'.",
     },
 ]

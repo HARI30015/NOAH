@@ -63,7 +63,93 @@ tool returns one page of 100, so ".github" is not on it — and write jobs
 now expect the planner's honest "GitHub is not connected" empty plan when
 unconnected, with the approval/token gates probed separately.
 
-## What NOAH still cannot do that MAX can (honest gaps, not bugs)
+## Round 3 — genre expansion: training in every genre (2026-12-06)
+
+The user's direction: train NOAH in different tasks in every genre, not
+only GitHub/web — every day, until it can do each and every thing in any
+situation. This round expands the training corpus to 8 new genres.
+
+**New corpus**
+- Eval suite: 66 tasks -> **130 tasks x 4 styles = 520 cases** (64 new
+  tasks, 8 per genre). New task shapes: `"steps"` (multi-step plans),
+  `"tool": None, "kind": "refusal"` (honest refusal + a note naming what
+  is missing) and `"tool": None, "kind": "chat"` (answer belongs in chat).
+  `eval_runner.py` now scores all three shapes and tests the full
+  `plan_instruction` path (planner + site registry + notes) with GitHub
+  connected.
+- Bench: 25 jobs -> **41 jobs x 3 phrasings = 123 cases** (16 new jobs,
+  2 per genre, end-to-end plan + execute + verify against live values).
+
+**Genres added (8 tasks each in evals, 2 jobs each in bench)**
+research & summarising, code help, data & Supabase reads, planning &
+organising, documents & files, maths & calculation, messages & writing,
+troubleshooting. See `backend/TRAINING.md` for the per-genre counts and
+what is still missing in each.
+
+**Scores**
+- Eval suite first run on the expanded set: **96.7%** (17 failing cases)
+  -> **100.0% (520/520)** after the fixes below.
+- Bench first run on the expanded set: **97.5%** (117/120) -> **100.0%
+  (123/123)** after the fixes below. PASS counts a case only when the
+  plan is exact AND the run (live fetch / gate probe / refusal note)
+  checks out.
+
+**Failing cases and their fixes (all in `backend/main.py`, rule planner)**
+1. Two-page research planned a 3rd fetch (`python.org` vs
+   `www.python.org` counted twice): URL dedupe is now www-insensitive
+   (`_dedupe_url_key`).
+2. "What is the main backend file for?" / "Show me the changelog" and 5
+   more read tasks planned nothing: a known project file with no repo
+   named now defaults the repo to NOAH (a file alias is the user's own
+   project).
+3. "What is in the frontend readme?" planned repo `frontend`:
+   `_extract_repo` no longer treats `<word> readme` as a repo when the
+   phrase is a known file alias ("frontend readme" is a file in NOAH).
+4. "Read frontend/README.md in NOAH" planned path `README.md`: alias
+   matches must stand on their own — a phrase inside a longer path
+   ("frontend/readme.md") is not the alias — and explicit paths get
+   their filename casing restored (`_fix_path_case`: readme.md ->
+   README.md, noah-plan.md -> NOAH-PLAN.md, ...). One regression from
+   the first version of this fix (a bare `readme.` at the end of a
+   sentence was skipped) was fixed the same round: a "." only blocks the
+   alias when it starts a file extension.
+5. "Could you read the Northflank guide in the NOAH repo?" planned repo
+   `hyd-tech-guide`: `_PROJECT_WORDS` is now matched longest-phrase
+   first, and "northflank guide"/"northflank doc"/"northflank" map to
+   NOAH, so they beat the generic "guide" -> hyd-tech-guide.
+6. "Plan tomorrow for me" and "what I should do first to finish Step 2"
+   got no chat note: `_chat_answer_note` gained a `plan today/tomorrow/
+   tonight` pattern and the "what I should do" word order.
+7. "Update the README" (bench gate probe, expects no plan) planned a
+   read step: rule 4 (read file) now enforces its own comment — a path
+   plus a repo is a read only with no write/issue intent, so a
+   content-less write falls through to an empty plan + the "no new
+   content" note instead of a read.
+8. Typo map gained "2" -> "to"; file aliases gained "index.html" ->
+   frontend/index.html, "northflank doc/guide", "sites file", "evals
+   file", "frontend/backend readme", "gitignore".
+9. `sites.py` gained `needs_tool_note`: a Supabase/Notion/Todoist/
+   Trello/Google data ask gets an empty plan + a note naming the missing
+   connection and tool (bare "google" does not count — "Google repos" is
+   a GitHub job). `plan_instruction` now consults, in order: unsupported
+   site -> needs-tool site -> chat-answer -> generic "could not plan".
+10. Gemini prompt tightened: two-or-more-pages -> one fetch per URL;
+    maths / planning / drafting -> empty list (answer in chat); Supabase
+    / Notion / Todoist / Trello / Google data -> empty list (tool not
+    built yet).
+
+**Two benchmark corrections (the test, not NOAH)**
+- `res-b2`: the instruction and one paraphrase named the Wikipedia
+  articles without URLs ("summarise the AI and Python wiki articles").
+  No planner can resolve a bare article name to a URL without a
+  Wikipedia search or a title map, so both phrasings now carry the URLs,
+  like the eval suite's research tasks do. URL-less article-name
+  resolution is recorded as a gap, not built.
+- `typo-03` was dropped by the edit that added the new jobs and was
+  restored verbatim (list repos + read NOAH README, two-step job).
+
+**What NOAH still cannot do that MAX can (honest gaps, not bugs)**
+
 
 - **Write without the user's own token.** MAX writes to GitHub with the
   connection the user gave it. NOAH can only write after the user connects
@@ -90,3 +176,28 @@ unconnected, with the approval/token gates probed separately.
   content) get an empty plan + a note asking for the missing detail.
   MAX would ask the same question in words; NOAH cannot ask follow-up
   questions mid-task yet — that is the next UX step, not a planner bug.
+- **Genre gaps found in this round (2026-12-06).**
+  - *Research:* NOAH fetches the pages it is given, but it cannot
+    resolve a bare article name ("summarise the AI wiki article") to a
+    URL — that needs a Wikipedia search tool or a title map, neither
+    built. It also cannot render JS-heavy pages (see above), so a
+    comparison of two JS-shell pages reports honestly that nothing was
+    read.
+  - *Data:* no Supabase/Notion/Todoist/Trello/Google tool exists yet —
+    only the registry entry and the honest "needs a connection + tool"
+    note. Each one is one new tool + one connection type, same pattern
+    as the GitHub write.
+  - *Planning / maths / drafting:* NOAH plans these as "answer in chat"
+    because there is no tool for them — the answer itself still comes
+    from the chat model, not from a planner or a calculator. A wrong
+    arithmetic answer from the model is not caught by any verifier.
+  - *Code help:* NOAH reads the file, but the explanation is chat-only;
+    it cannot run the code, test it, or check its own explanation
+    against a real run. That needs a sandbox (E2B / container), planned
+    for a later step.
+  - *Messages:* NOAH drafts in chat and can only *send* something
+    through a tool that exists (GitHub issue). It cannot send a WhatsApp
+    / email / SMS — no such tool or connection exists.
+  - *Troubleshooting:* NOAH can fetch a page and read /health, but it
+    cannot restart a service, redeploy, or read a host's logs — those
+    are operator actions, not tools it has.

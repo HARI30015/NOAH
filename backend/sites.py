@@ -148,6 +148,34 @@ def detect_sites(instruction):
     return found
 
 
+def needs_tool_note(instruction):
+    """A clear note if the instruction asks a site for data whose tool is
+    not built yet (Supabase, Notion, Todoist, Trello, Google), else ''.
+
+    Only fires for the site's own words — bare "google" does not count
+    (a "Google repos" ask is a GitHub job, not a Google-data job).
+    """
+    low = instruction.lower()
+    triggers = {
+        "supabase": ["supabase"],
+        "notion": ["notion"],
+        "todoist": ["todoist"],
+        "trello": ["trello"],
+        "google": ["gmail", "google drive", "my google", "google docs", "google sheets"],
+    }
+    for key, site in SITES.items():
+        if site.get("status") != "needs_tool":
+            continue
+        if any(t in low for t in triggers.get(key, [])):
+            return (
+                f"{site['name']} needs a connection and a tool that is not "
+                f"built yet. {site.get('connect_how', '')} The tool comes "
+                "in a later step — for now I can only tell you what "
+                "connecting takes."
+            )
+    return ""
+
+
 def unsupported_note(instruction):
     """A clear note if the instruction names an unsupported site, else ''."""
     low = instruction.lower()

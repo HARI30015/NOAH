@@ -740,7 +740,7 @@ _TYPO_MAP = {
     "lst": "list", "reops": "repos", "reps": "repos", "redme": "readme",
     "pls": "please", "plz": "please", "upd8": "update", "shw": "show",
     "wats": "what is", "u": "you", "ur": "your", "em": "them",
-    "thx": "thanks",
+    "thx": "thanks", "2": "to", "2moro": "tomorrow",
 }
 _STOPWORDS = {
     "list", "show", "the", "my", "a", "an", "of", "for", "user", "public",
@@ -756,6 +756,9 @@ _STOPWORDS = {
     "noah",
 }
 _PROJECT_WORDS = {
+    "northflank guide": "NOAH",
+    "northflank doc": "NOAH",
+    "northflank": "NOAH",
     "game": "neon-bay",
     "guide": "hyd-tech-guide",
     "skill portal": "kshetra-skill-portal",
@@ -774,7 +777,17 @@ _FILE_ALIASES = {
     "chat page": "frontend/chat.html",
     "main backend file": "backend/main.py",
     "tools file": "backend/tools.py",
+    "sites file": "backend/sites.py",
+    "evals file": "backend/evals.py",
     "plan doc": "docs/NOAH-PLAN.md",
+    "noah-plan.md": "docs/NOAH-PLAN.md",
+    "northflank doc": "docs/NORTHFLANK.md",
+    "northflank guide": "docs/NORTHFLANK.md",
+    "northflank.md": "docs/NORTHFLANK.md",
+    "frontend readme": "frontend/README.md",
+    "backend readme": "backend/README.md",
+    "index.html": "frontend/index.html",
+    "gitignore": ".gitignore",
     "deploy config": "render.yaml",
     "docker file": "Dockerfile",
     "dockerfile": "Dockerfile",
@@ -835,6 +848,43 @@ def _extract_url(norm):
     return None, None
 
 
+def _dedupe_url_key(u):
+    """URL key for dedupe: www.example.com and example.com are the same
+    page for planning purposes."""
+    return u.lower().replace("://www.", "://")
+
+
+def _extract_urls(text):
+    """ALL URLs in the text -> [(cleaned url, raw token), ...], in order.
+
+    Full https?:// URLs first, then bare domains (same TLD check as
+    _extract_url, so file names like README.md never look like domains).
+    Duplicates are dropped, order kept.
+    """
+    found, seen = [], set()
+    for m in re.finditer(r"https?://\S+", text, re.IGNORECASE):
+        raw = m.group(0)
+        cleaned = _clean_url(raw)
+        if _dedupe_url_key(cleaned) not in seen:
+            seen.add(_dedupe_url_key(cleaned))
+            found.append((cleaned, raw))
+    rest = text
+    for _cleaned, raw in found:
+        rest = rest.replace(raw, " ", 1)
+    for m in re.finditer(
+        r"\b((?:www\.)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*\.[a-z]{2,}(?:/[^\s.,)]*)?)",
+        rest,
+        re.IGNORECASE,
+    ):
+        host = m.group(1).split("/")[0]
+        if host.rsplit(".", 1)[-1].lower() in _TLDS:
+            cleaned = "https://" + _clean_url(m.group(1)).lower()
+            if _dedupe_url_key(cleaned) not in seen:
+                seen.add(_dedupe_url_key(cleaned))
+                found.append((cleaned, m.group(1)))
+    return found
+
+
 def _extract_username(norm):
     """A GitHub username in the text, or HARI30015 for 'my'.
 
@@ -879,11 +929,13 @@ def _extract_repo(norm):
     if m and not re.search(r"\.(md|py|html|yaml|yml|txt|json|toml)$", m.group(2)):
         return m.group(1), m.group(2)
     if "my project" in norm or "my repo" in norm:
-        for phrase, repo in _PROJECT_WORDS.items():
+        for phrase, repo in sorted(_PROJECT_WORDS.items(), key=lambda kv: -len(kv[0])):
             if phrase in norm and phrase != "noah":
                 return None, repo
         return None, "NOAH"
-    for phrase, repo in _PROJECT_WORDS.items():
+    # Longest phrase first, so "northflank guide" (a NOAH doc) beats the
+    # generic "guide" (hyd-tech-guide).
+    for phrase, repo in sorted(_PROJECT_WORDS.items(), key=lambda kv: -len(kv[0])):
         if phrase in norm:
             return None, repo
     for pattern in (
@@ -895,22 +947,63 @@ def _extract_repo(norm):
         r"\breadme\s+(?:of|for)\s+([a-z0-9][a-z0-9_.-]{0,99})\b",
     ):
         for m in re.finditer(pattern, norm):
+            # "<word> readme" is a directory name, not a repo, when the
+            # phrase is a known file alias ("frontend readme" is a file
+            # inside NOAH, not a repo called "frontend").
+            if pattern.endswith(r"\s+readme\b") and f"{m.group(1)} readme" in _FILE_ALIASES:
+                continue
             if m.group(1) not in _STOPWORDS:
                 return None, m.group(1)
     return None, None
 
 
+# GitHub paths are case-sensitive; the planner works on lowercased text,
+# so explicit paths come back in lowercase. Restore the real casing for
+# the filenames used in this user's repos.
+_FILENAME_CASE = {
+    "readme.md": "README.md",
+    "noah-plan.md": "NOAH-PLAN.md",
+    "northflank.md": "NORTHFLANK.md",
+    "changelog.md": "CHANGELOG.md",
+    "todo.md": "TODO.md",
+    "notes.md": "NOTES.md",
+    "dockerfile": "Dockerfile",
+    "render.yaml": "render.yaml",
+    "index.html": "index.html",
+    ".gitignore": ".gitignore",
+}
+
+
+def _fix_path_case(path):
+    """Fix the casing of the last segment of a lowercased path."""
+    if "/" in path:
+        head, tail = path.rsplit("/", 1)
+        return head + "/" + _FILENAME_CASE.get(tail, tail)
+    return _FILENAME_CASE.get(path, path)
+
+
 def _extract_path(norm):
     """A file path in the text, via alias or an explicit path."""
     for phrase, path in sorted(_FILE_ALIASES.items(), key=lambda kv: -len(kv[0])):
-        if phrase in norm:
+        for m in re.finditer(re.escape(phrase), norm):
+            # The phrase must stand on its own: inside "frontend/readme.md"
+            # the word "readme" is part of a longer path, not the alias.
+            # A "." after the phrase only counts when it starts a file
+            # extension ("readme.md"); a sentence-final "." does not.
+            before = norm[m.start() - 1] if m.start() else " "
+            after = norm[m.end()] if m.end() < len(norm) else " "
+            after_next = norm[m.end() + 1] if m.end() + 1 < len(norm) else " "
+            if before == "/" or after == "/":
+                continue
+            if after == "." and after_next.isalnum():
+                continue
             return path
     m = re.search(r"\b([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+\.[a-z0-9]{1,5})\b", norm)
     if m:
-        return m.group(1)
+        return _fix_path_case(m.group(1))
     m = re.search(r"\b([a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml))\b", norm)
     if m:
-        return m.group(1)
+        return _fix_path_case(m.group(1))
     return None
 
 
@@ -971,10 +1064,16 @@ def _rule_plan(instruction):
     text = instruction.strip()
     steps, notes = [], []
 
-    # URL first, from the original text: lowercasing would corrupt the
-    # path of URLs like .../wiki/Artificial_intelligence.
-    url, raw_url = _extract_url(text)
-    text_wo_url = text.replace(raw_url, " ") if raw_url else text
+    # URLs first, from the original text: lowercasing would corrupt the
+    # path of URLs like .../wiki/Artificial_intelligence. Every URL is
+    # stripped from the text the other extractors see, so a URL can never
+    # be misread as a username, repo or file path.
+    url_pairs = _extract_urls(text)
+    urls = [cleaned for cleaned, _raw in url_pairs]
+    url, raw_url = (urls[0], url_pairs[0][1]) if urls else (None, None)
+    text_wo_url = text
+    for _cleaned, raw in url_pairs:
+        text_wo_url = text_wo_url.replace(raw, " ", 1)
     # Quoted spans are payload ("Built by Hari."), not instruction: the
     # words inside must never be read as a username, repo or file.
     text_wo_url = re.sub(r'"[^"]*"', " ", text_wo_url)
@@ -990,6 +1089,10 @@ def _rule_plan(instruction):
     if not repo and re.search(r"\bmy\b", norm):
         repo = "NOAH"
     path = _extract_path(norm)
+    # A known project file with no repo named is the user's own project:
+    # "what does the deploy config say?" means render.yaml in NOAH.
+    if path and not repo:
+        repo = "NOAH"
 
     # 1. Create an issue ("issue" anywhere, or "report <quoted title>").
     if "issue" in norm or (re.search(r"\breport\b", norm) and _extract_quoted(text)):
@@ -1027,6 +1130,20 @@ def _rule_plan(instruction):
                 "No new content was given for the file write — put the exact "
                 'line in quotes, e.g. update the README to add "Hello from NOAH".'
             )
+    # 2.5. Two or more pages (compare / summarise): one fetch step per
+    # URL. "read" in the ask means the full browser-style read.
+    multi_url = len(urls) >= 2
+    if multi_url:
+        read_mode = bool(re.search(r"\bread\b", norm))
+        for u in urls:
+            tool = "browser_read" if read_mode else "web_fetch"
+            args = {"url": u}
+            steps.append(
+                TaskStep(
+                    tool=tool, args=args,
+                    description=_describe_step(tool, args),
+                )
+            )
     # 3. List repos (can sit next to a read/fetch step in one plan).
     if re.search(r"\b(repos?|repositories)\b", norm) and username:
         args = {"username": username}
@@ -1038,8 +1155,13 @@ def _rule_plan(instruction):
         )
     # 4. Read a file from a repo (readme / path / alias). A path plus a
     # repo with no write/issue intent is a read — questions like "what is
-    # in the skillswap readme?" carry no read verb at all.
-    if path and repo:
+    # in the skillswap readme?" carry no read verb at all. A write/issue
+    # ask that could not be planned (no content, no title) must NOT fall
+    # back to a read: the user asked to change something, and the note
+    # already says what is missing.
+    if path and repo and not re.search(
+        r"\b(update|edit|change|add|create|put)\b", norm
+    ) and "issue" not in norm:
         args = {"owner": owner, "repo": repo, "path": path, "ref": "main"}
         steps.append(
             TaskStep(
@@ -1048,7 +1170,7 @@ def _rule_plan(instruction):
             )
         )
     # 5. Read a web page like a browser ("read this article/page ... URL").
-    if url and re.search(r"\bread\b", norm):
+    if url and not multi_url and re.search(r"\bread\b", norm):
         args = {"url": url}
         steps.append(
             TaskStep(
@@ -1057,7 +1179,7 @@ def _rule_plan(instruction):
             )
         )
     # 6. Fetch a web page.
-    elif url:
+    elif url and not multi_url:
         args = {"url": url}
         steps.append(
             TaskStep(
@@ -1097,6 +1219,73 @@ def _rule_plan(instruction):
     return steps, " ".join(notes)
 
 
+# --- Genre expansion: answers that belong in chat, not in a tool --------
+# Some jobs need no tool at all: maths, planning/organising a day or
+# week, drafting a message. The planner's job for those is to return an
+# EMPTY plan plus a note saying the answer belongs in chat — never to
+# invent a tool, and never to mistake them for a job that needs one.
+# This runs only when no tool step was planned at all.
+_MATH_WORDS = (
+    "plus", "minus", "times", "multiplied by", "divided by", "percent",
+    "percentage", "square root", "sqrt", "add", "subtract", "multiply",
+    "divide", "sum of", "total of",
+)
+_PLAN_PATTERNS = (
+    r"\bplan\s+(?:my|the|this|our|a)\s+(?!task\b|doc\b)(day|week|morning|evening|month|year|study|work|launch|trip|routine|schedule|today|tomorrow)\b",
+    r"\bplan\s+(today|tomorrow|tonight)\b",
+    r"\b(make|create|give me|draw up)\s+(?:a\s+)?(?:\w+\s+){0,2}(schedule|checklist|to-?do list|routine|timetable)\b",
+    r"\borganise\b|\borganize\b",
+    r"\bwhat (should )?i should do (first|today|tomorrow|this week|next)\b",
+    r"\bwhat should i do (first|today|tomorrow|this week|next)\b",
+    r"\bsteps? to\b",
+    r"\bhelp me plan\b",
+    r"\bhow (do|should) i (plan|deploy)\b",
+    r"\bwhat do i need\b",
+    r"\bthings to do\b",
+    r"\b(schedule|checklist|to-?do list|routine|timetable)\b",
+)
+_DRAFT_PATTERNS = (
+    r"\b(draft|write|compose)\b.{0,40}\b(message|msg|note|email|reply|letter|announcement|thank[- ]you|apology|cover letter|text|caption|speech|poem|story|essay)\b",
+    r"\bhelp me write\b",
+    r"\bemail to\b",
+    r"\breply to\b",
+    r"\bthank[- ]you note\b",
+    r"\b(caption|announcement|speech|poem|story|essay)\b",
+)
+
+
+def _chat_answer_note(instruction):
+    """A note when the job needs no tool and belongs in chat, else ''.
+
+    Maths (digits + an operator or arithmetic word), planning/organising
+    (a day/week/schedule/checklist), drafting a message. A bare "issue"
+    is never drafting — that is a tool job (or a missing title).
+    """
+    norm = _norm_instruction(instruction)
+    if "issue" in norm:
+        return ""
+    if re.search(r"\d", norm) and (
+        re.search(r"[+\-*/x×%^]", norm)
+        or re.search(r"\b(" + "|".join(_MATH_WORDS) + r")\b", norm)
+        or re.search(r"\bcalculate\b", norm)
+    ):
+        return (
+            "This needs no tools — I can answer it in chat. Ask me in the "
+            "chat box and I'll work it out."
+        )
+    if any(re.search(p, norm) for p in _PLAN_PATTERNS):
+        return (
+            "This needs no tools — I can answer it in chat. Ask me in the "
+            "chat box and I'll lay out the plan."
+        )
+    if any(re.search(p, norm) for p in _DRAFT_PATTERNS):
+        return (
+            "This needs no tools — I can draft it in chat. Ask me in the "
+            "chat box and I'll write it for you."
+        )
+    return ""
+
+
 def plan_instruction(instruction, connections=None):
     """Ask Gemini for a plan; fall back to rules when no key is set.
 
@@ -1114,6 +1303,10 @@ def plan_instruction(instruction, connections=None):
         unsupported = sites.unsupported_note(instruction)
         if unsupported:
             notes = [unsupported]
+        elif (nt := sites.needs_tool_note(instruction)):
+            notes = [nt]
+        elif (chat := _chat_answer_note(instruction)):
+            notes = [chat]
         elif not notes:
             notes.append("No usable steps could be planned from that instruction.")
     return steps, " ".join(notes)
@@ -1148,6 +1341,13 @@ def _gemini_plan(instruction):
         "and 'message' a short commit message. If the user only gave a line "
         "to add, use that line as the content.\n"
         "- For github_create_issue, 'title' is the issue title.\n"
+        "- If the user asks to compare or summarise two or more pages, plan "
+        "one web_fetch (or browser_read if they say 'read') per URL.\n"
+        "- If the instruction is a maths question, a request to plan or "
+        "organise a day/week, or to draft a message, return an empty list — "
+        "the answer belongs in chat, not in a tool.\n"
+        "- If it asks for data from Supabase, Notion, Todoist, Trello or "
+        "Google, return an empty list — those tools are not built yet.\n"
         "- If the instruction needs anything else, or names a site NOAH cannot "
         "act on (Instagram, Facebook, WhatsApp, or any site needing a password "
         "login), return an empty list. Do not invent tools.\n\n"

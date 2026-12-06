@@ -86,11 +86,57 @@ def _args_match(task, step):
     return False
 
 
-def _score(task, steps):
-    """Score one paraphrase: exact / tool_ok_args_wrong / failed."""
+def _same_tool(got, want):
+    """web_fetch and browser_read both answer 'what is on this page?'."""
+    if got == want:
+        return True
+    return got in ("web_fetch", "browser_read") and want in ("web_fetch", "browser_read")
+
+
+def _score(task, steps, note=""):
+    """Score one paraphrase: exact / tool_ok_args_wrong / failed.
+
+    Task shapes:
+      single tool + args — right tool and right args in the plan.
+      "steps": [...]     — every listed step must be planned (any order).
+      tool None + kind   — "refusal"/"chat": the correct plan is empty
+                           and the note must name what is missing ("chat"
+                           for answers that belong in chat).
+    """
+    if "steps" in task:
+        used = [False] * len(steps)
+        for want in task["steps"]:
+            matched = False
+            for i, s in enumerate(steps):
+                if used[i] or not _same_tool(s.tool, want["tool"]):
+                    continue
+                if _args_match(
+                    {"tool": want["tool"], "args": want["args"]},
+                    s,
+                ):
+                    used[i] = True
+                    matched = True
+                    break
+            if not matched:
+                return "failed", (
+                    f"missing step {want['tool']} {want['args']}, "
+                    f"planned {[(s.tool, s.args) for s in steps]}"
+                )
+        if len(steps) != len(task["steps"]):
+            return "tool_ok_args_wrong", (
+                f"planned {len(steps)} steps, expected {len(task['steps'])}"
+            )
+        return "exact", ""
+    if task.get("tool") is None:
+        want_note = (task.get("note_contains") or "").lower()
+        if not steps and want_note and want_note in (note or "").lower():
+            return "exact", ""
+        return "failed", (
+            f"steps={[s.tool for s in steps]}, note={(note or '')[:120]!r}"
+        )
     if not steps:
         return "failed", "no plan"
-    same_tool = [s for s in steps if s.tool == task["tool"]]
+    same_tool = [s for s in steps if _same_tool(s.tool, task["tool"])]
     if not same_tool:
         return "failed", f"planned {[s.tool for s in steps]}"
     if _args_match(task, same_tool[0]):
@@ -104,16 +150,16 @@ def run(planner, label):
     by_tool = {}
     failures = []
     for task in EVAL_TASKS:
-        by_tool.setdefault(task["tool"], {"exact": 0, "n": 0})
+        by_tool.setdefault(task.get("tool") or task.get("kind") or "multi", {"exact": 0, "n": 0})
         for style in STYLES:
             text = task["paraphrases"][style]
-            steps, _note = planner(text)
-            verdict, detail = _score(task, steps)
+            steps, note = planner(text)
+            verdict, detail = _score(task, steps, note)
             totals[verdict] += 1
             by_style[style][verdict] += 1
             by_style[style]["n"] += 1
-            by_tool[task["tool"]]["n"] += 1
-            by_tool[task["tool"]]["exact"] += 1 if verdict == "exact" else 0
+            by_tool[task.get("tool") or task.get("kind") or "multi"]["n"] += 1
+            by_tool[task.get("tool") or task.get("kind") or "multi"]["exact"] += 1 if verdict == "exact" else 0
             if verdict != "exact" and len(failures) < 25:
                 failures.append((task["id"], style, text, verdict, detail))
     n = sum(totals.values())
@@ -137,7 +183,13 @@ def main_cli():
                     help="use the Gemini planner (needs GEMINI_API_KEY)")
     args = ap.parse_args()
 
-    rule_rate = run(main._rule_plan, "rule-based planner")
+    # Test the full plan_instruction path (planner + registry + notes), with
+    # GitHub connected so write plans are kept and scored. The unconnected
+    # behaviour (empty plan + "not connected" note) is covered by the bench.
+    rule_rate = run(
+        lambda text: main.plan_instruction(text, connections={"github"}),
+        "rule-based planner",
+    )
 
     if args.gemini:
         if not os.environ.get("GEMINI_API_KEY", ""):

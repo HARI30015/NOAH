@@ -13,6 +13,20 @@ The eval runner (eval_runner.py) runs the planner against every
 paraphrase and scores exact tool+args matches. `must_contain` is only
 for write tasks: the planner cannot know full file content, so a write
 is scored on owner/repo/path plus the payload phrase being present.
+
+Genres added 2026-12-06 (genre expansion): research, code help, data
+(Supabase), planning, documents, maths, messages, troubleshooting — 64
+more tasks, 130 tasks x 4 styles = 520 cases total.
+
+New task shapes (all scored by eval_runner.py):
+  "steps": [...] — a multi-step plan; every listed step must be planned
+    (order-insensitive for fetch steps).
+  "tool": None, "kind": "refusal", "note_contains": "..." — the honest
+    outcome is an empty plan + a note naming what is missing (e.g. a
+    Supabase connection + a tool that is not built yet). Never a fake tool.
+  "tool": None, "kind": "chat", "note_contains": "chat" — the job needs
+    no tool at all; the answer belongs in chat (maths, planning a week,
+    drafting a message). Empty plan + a "chat" note is the correct plan.
 """
 
 EVAL_TASKS = [
@@ -698,4 +712,658 @@ EVAL_TASKS = [
             "casual": "issue hyd-tech-guide Add TCS company",
         },
     },
+    # ---- research & summarising (8, multi-step) -----------------------
+    # Fetch two pages and compare/summarise them: one fetch step per URL.
+    {
+        "id": "res-01", "tool": "web_fetch",
+        "steps": [
+            {"tool": "web_fetch", "args": {"url": "https://example.com"}},
+            {"tool": "web_fetch", "args": {"url": "https://example.org"}},
+        ],
+        "paraphrases": {
+            "direct": "Compare https://example.com and https://example.org — what are their titles?",
+            "polite": "Could you please compare https://example.com with https://example.org and tell me both titles?",
+            "vague": "Compare example.com and example.org for me",
+            "casual": "compare example.com vs example.org titles pls",
+        },
+    },
+    {
+        "id": "res-02", "tool": "browser_read",
+        "steps": [
+            {"tool": "browser_read", "args": {"url": "https://en.wikipedia.org/wiki/Artificial_intelligence"}},
+            {"tool": "browser_read", "args": {"url": "https://en.wikipedia.org/wiki/Python_(programming_language)"}},
+        ],
+        "paraphrases": {
+            "direct": "Read these two articles and summarise them: https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/Python_(programming_language)",
+            "polite": "Please read https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/Python_(programming_language) and summarise both.",
+            "vague": "Read the AI article and the Python article for me: https://en.wikipedia.org/wiki/Artificial_intelligence https://en.wikipedia.org/wiki/Python_(programming_language)",
+            "casual": "read ai wiki + python wiki articles https://en.wikipedia.org/wiki/Artificial_intelligence https://en.wikipedia.org/wiki/Python_(programming_language)",
+        },
+    },
+    {
+        "id": "res-03", "tool": "web_fetch",
+        "steps": [
+            {"tool": "web_fetch", "args": {"url": "https://noahapp.onrender.com"}},
+            {"tool": "web_fetch", "args": {"url": "https://example.com"}},
+        ],
+        "paraphrases": {
+            "direct": "Fetch https://noahapp.onrender.com and https://example.com and tell me both titles",
+            "polite": "Could you fetch https://noahapp.onrender.com and https://example.com and tell me what each says?",
+            "vague": "Check my site and example.com: https://noahapp.onrender.com https://example.com",
+            "casual": "fetch noahapp.onrender.com + example.com titles",
+        },
+    },
+    {
+        "id": "res-04", "tool": "browser_read",
+        "steps": [
+            {"tool": "browser_read", "args": {"url": "https://news.ycombinator.com"}},
+            {"tool": "browser_read", "args": {"url": "https://example.com"}},
+        ],
+        "paraphrases": {
+            "direct": "Read https://news.ycombinator.com and https://example.com fully",
+            "polite": "Please read https://news.ycombinator.com and https://example.com in full.",
+            "vague": "Read hacker news and example.com: https://news.ycombinator.com https://example.com",
+            "casual": "read news.ycombinator.com + example.com",
+        },
+    },
+    {
+        "id": "res-05", "tool": "web_fetch",
+        "steps": [
+            {"tool": "web_fetch", "args": {"url": "https://github.com"}},
+            {"tool": "web_fetch", "args": {"url": "https://www.python.org"}},
+        ],
+        "paraphrases": {
+            "direct": "Fetch https://github.com and https://www.python.org and compare them",
+            "polite": "Could you fetch https://github.com and https://www.python.org and compare the two?",
+            "vague": "Compare github.com and python.org: https://github.com https://www.python.org",
+            "casual": "fetch github.com vs python.org compare pls",
+        },
+    },
+    {
+        "id": "res-06", "tool": "web_fetch",
+        "steps": [
+            {"tool": "web_fetch", "args": {"url": "https://en.wikipedia.org/wiki/OpenAI"}},
+            {"tool": "web_fetch", "args": {"url": "https://en.wikipedia.org/wiki/GitHub"}},
+        ],
+        "paraphrases": {
+            "direct": "Summarise https://en.wikipedia.org/wiki/OpenAI and https://en.wikipedia.org/wiki/GitHub",
+            "polite": "Please summarise https://en.wikipedia.org/wiki/OpenAI and https://en.wikipedia.org/wiki/GitHub for me.",
+            "vague": "Summarise the OpenAI and GitHub pages: https://en.wikipedia.org/wiki/OpenAI https://en.wikipedia.org/wiki/GitHub",
+            "casual": "summarise openai wiki + github wiki https://en.wikipedia.org/wiki/OpenAI https://en.wikipedia.org/wiki/GitHub",
+        },
+    },
+    {
+        "id": "res-07", "tool": "web_fetch",
+        "steps": [
+            {"tool": "web_fetch", "args": {"url": "https://example.com"}},
+            {"tool": "web_fetch", "args": {"url": "https://example.org"}},
+        ],
+        "paraphrases": {
+            "direct": "What do https://example.com and https://example.org say?",
+            "polite": "Could you tell me what https://example.com and https://example.org say?",
+            "vague": "Check what example.com and example.org say",
+            "casual": "wats on example.com + example.org",
+        },
+    },
+    {
+        "id": "res-08", "tool": "browser_read",
+        "steps": [
+            {"tool": "browser_read", "args": {"url": "https://en.wikipedia.org/wiki/Artificial_intelligence"}},
+            {"tool": "browser_read", "args": {"url": "https://en.wikipedia.org/wiki/GitHub"}},
+        ],
+        "paraphrases": {
+            "direct": "Read the AI article and the GitHub article: https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/GitHub",
+            "polite": "Please read https://en.wikipedia.org/wiki/Artificial_intelligence and https://en.wikipedia.org/wiki/GitHub in full.",
+            "vague": "Read the AI and GitHub articles: https://en.wikipedia.org/wiki/Artificial_intelligence https://en.wikipedia.org/wiki/GitHub",
+            "casual": "read ai wiki + github wiki https://en.wikipedia.org/wiki/Artificial_intelligence https://en.wikipedia.org/wiki/GitHub",
+        },
+    },
+    # ---- code help (8) --------------------------------------------------
+    # Read a file, then explain it: the plan is the read step; the
+    # explanation itself stays in chat.
+    {
+        "id": "code-01", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/tools.py", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain what backend/tools.py does in NOAH",
+            "polite": "Could you please explain what backend/tools.py does in the NOAH repo?",
+            "vague": "What does the tools file do in my project?",
+            "casual": "wats backend/tools.py do NOAH",
+        },
+    },
+    {
+        "id": "code-02", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/main.py", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain what backend/main.py does in NOAH",
+            "polite": "Please explain the main backend file of the NOAH project.",
+            "vague": "What is the main backend file for?",
+            "casual": "wats backend/main.py do",
+        },
+    },
+    {
+        "id": "code-03", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "frontend/chat.html", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain frontend/chat.html in NOAH",
+            "polite": "Could you explain how the chat page works in NOAH?",
+            "vague": "How does the chat page work in my project?",
+            "casual": "explain frontend/chat.html NOAH",
+        },
+    },
+    {
+        "id": "code-04", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "Dockerfile", "ref": "main"},
+        "paraphrases": {
+            "direct": "Walk me through the Dockerfile in NOAH",
+            "polite": "Please explain the Dockerfile in the NOAH repo.",
+            "vague": "What is the docker file in my project?",
+            "casual": "explain dockerfile NOAH",
+        },
+    },
+    {
+        "id": "code-05", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "render.yaml", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain render.yaml in NOAH",
+            "polite": "Could you explain the deploy config of the NOAH project?",
+            "vague": "What does the deploy config say?",
+            "casual": "explain render.yaml NOAH",
+        },
+    },
+    {
+        "id": "code-06", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "docs/NOAH-PLAN.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain docs/NOAH-PLAN.md in NOAH",
+            "polite": "Please explain the plan doc in NOAH.",
+            "vague": "What is the plan doc for?",
+            "casual": "explain plan doc NOAH",
+        },
+    },
+    {
+        "id": "code-07", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/requirements.txt", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain backend/requirements.txt in NOAH",
+            "polite": "Could you explain what packages the NOAH project needs?",
+            "vague": "What packages does my project need?",
+            "casual": "explain backend/requirements.txt NOAH",
+        },
+    },
+    {
+        "id": "code-08", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/evals.py", "ref": "main"},
+        "paraphrases": {
+            "direct": "Explain backend/evals.py in NOAH",
+            "polite": "Please explain the evals file in the NOAH repo.",
+            "vague": "What is the evals file for?",
+            "casual": "explain evals file NOAH",
+        },
+    },
+    # ---- data & Supabase reads (8) ---------------------------------------
+    # NO tool exists yet: the correct plan is empty + a note naming the
+    # missing Supabase connection and tool. Never a fake tool call.
+    {
+        "id": "data-01", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "Show me my Supabase projects",
+            "polite": "Could you please show me my Supabase projects?",
+            "vague": "What do I have on Supabase?",
+            "casual": "my supabase projects pls",
+        },
+    },
+    {
+        "id": "data-02", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "List the tables in my Supabase database",
+            "polite": "Please list the tables in my Supabase database.",
+            "vague": "What tables are in my Supabase database?",
+            "casual": "supabase tables list",
+        },
+    },
+    {
+        "id": "data-03", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "Read the users table from my Supabase project",
+            "polite": "Could you read the users table from my Supabase project?",
+            "vague": "What is in my Supabase users table?",
+            "casual": "supabase users table",
+        },
+    },
+    {
+        "id": "data-04", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "How many users are in my Supabase database?",
+            "polite": "Please tell me how many users are in my Supabase database.",
+            "vague": "Count my Supabase users",
+            "casual": "how many supabase users",
+        },
+    },
+    {
+        "id": "data-05", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "Show me my Supabase project NOAH's data",
+            "polite": "Could you show me the data in my Supabase project?",
+            "vague": "What data is in my Supabase project?",
+            "casual": "supabase NOAH data pls",
+        },
+    },
+    {
+        "id": "data-06", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "Get the latest rows from my Supabase users table",
+            "polite": "Please get the latest rows from my Supabase users table.",
+            "vague": "Show the newest Supabase users",
+            "casual": "latest supabase users rows",
+        },
+    },
+    {
+        "id": "data-07", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "Check my Supabase database status",
+            "polite": "Could you check my Supabase database status?",
+            "vague": "Is my Supabase database up?",
+            "casual": "supabase db status check",
+        },
+    },
+    {
+        "id": "data-08", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "paraphrases": {
+            "direct": "What is in my Supabase storage?",
+            "polite": "Please show me what is in my Supabase storage.",
+            "vague": "Show my Supabase storage",
+            "casual": "supabase storage wats in it",
+        },
+    },
+    # ---- planning & organising (8) ----------------------------------------
+    # No tool: the dated step list belongs in chat.
+    {
+        "id": "plan-01", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Plan my week",
+            "polite": "Could you please plan my week for me?",
+            "vague": "Help me organise my week",
+            "casual": "plan my week pls",
+        },
+    },
+    {
+        "id": "plan-02", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Make a study schedule for this week",
+            "polite": "Please make me a study schedule for this week.",
+            "vague": "I need a schedule for studying this week",
+            "casual": "study schedule this week pls",
+        },
+    },
+    {
+        "id": "plan-03", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Organise my day tomorrow",
+            "polite": "Please help me organise my day tomorrow.",
+            "vague": "Plan tomorrow for me",
+            "casual": "organise my day 2moro pls",
+        },
+    },
+    {
+        "id": "plan-04", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Give me a checklist for the NOAH launch",
+            "polite": "Could you give me a checklist for the NOAH launch?",
+            "vague": "What do I need for the NOAH launch?",
+            "casual": "checklist 4 NOAH launch pls",
+        },
+    },
+    {
+        "id": "plan-05", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What should I do first to finish Step 2?",
+            "polite": "Please tell me what I should do first to finish Step 2.",
+            "vague": "First step to finish Step 2?",
+            "casual": "wat do first 2 finish Step 2",
+        },
+    },
+    {
+        "id": "plan-06", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Help me plan my morning routine",
+            "polite": "Could you help me plan my morning routine?",
+            "vague": "Morning routine, please",
+            "casual": "plan morning routine pls",
+        },
+    },
+    {
+        "id": "plan-07", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Make a to-do list for today",
+            "polite": "Please make a to-do list for today.",
+            "vague": "Things to do today",
+            "casual": "todo list 4 today pls",
+        },
+    },
+    {
+        "id": "plan-08", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What are the steps to deploy NOAH?",
+            "polite": "Could you list the steps to deploy NOAH?",
+            "vague": "How do I deploy NOAH?",
+            "casual": "steps 2 deploy NOAH",
+        },
+    },
+    # ---- documents & files (8) --------------------------------------------
+    # Read a project doc, then summarise it: the plan is the read step.
+    {
+        "id": "doc-01", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "frontend/index.html", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read frontend/index.html in NOAH",
+            "polite": "Please read frontend/index.html from the NOAH repository.",
+            "vague": "What is in the index.html of my project?",
+            "casual": "read frontend/index.html NOAH",
+        },
+    },
+    {
+        "id": "doc-02", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "docs/NORTHFLANK.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read docs/NORTHFLANK.md in NOAH",
+            "polite": "Could you read the Northflank guide in the NOAH repo?",
+            "vague": "Show me the northflank doc",
+            "casual": "read northflank doc NOAH",
+        },
+    },
+    {
+        "id": "doc-03", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "frontend/README.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read frontend/README.md in NOAH",
+            "polite": "Please read the frontend readme in NOAH.",
+            "vague": "What is in the frontend readme?",
+            "casual": "read frontend readme NOAH",
+        },
+    },
+    {
+        "id": "doc-04", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "backend/README.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read backend/README.md in NOAH",
+            "polite": "Could you read the backend readme in NOAH?",
+            "vague": "Show me the backend readme",
+            "casual": "read backend readme NOAH",
+        },
+    },
+    {
+        "id": "doc-05", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": ".gitignore", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read the .gitignore file in NOAH",
+            "polite": "Please read .gitignore from the NOAH repo.",
+            "vague": "Show me the gitignore of my project",
+            "casual": "read gitignore NOAH",
+        },
+    },
+    {
+        "id": "doc-06", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "CHANGELOG.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read CHANGELOG.md in NOAH",
+            "polite": "Please read the changelog in NOAH.",
+            "vague": "Show me the changelog",
+            "casual": "read changelog NOAH",
+        },
+    },
+    {
+        "id": "doc-07", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "TODO.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read TODO.md in NOAH",
+            "polite": "Could you read the todo file in NOAH?",
+            "vague": "Show me the todo file",
+            "casual": "read todo file NOAH",
+        },
+    },
+    {
+        "id": "doc-08", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "NOTES.md", "ref": "main"},
+        "paraphrases": {
+            "direct": "Read NOTES.md in NOAH",
+            "polite": "Please read the notes file in NOAH.",
+            "vague": "Show me the notes file in my project",
+            "casual": "read notes file NOAH",
+        },
+    },
+    # ---- maths & calculation (8) ------------------------------------------
+    # No tool: the answer belongs in chat.
+    {
+        "id": "math-01", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What is 17 * 24?",
+            "polite": "Could you please work out 17 * 24?",
+            "vague": "Work out 17 times 24",
+            "casual": "17 * 24 = ?",
+        },
+    },
+    {
+        "id": "math-02", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Calculate 15% of 240",
+            "polite": "Please calculate 15% of 240 for me.",
+            "vague": "15 percent of 240, how much?",
+            "casual": "15% of 240",
+        },
+    },
+    {
+        "id": "math-03", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Add 45 and 78",
+            "polite": "Could you add 45 and 78 for me?",
+            "vague": "45 plus 78",
+            "casual": "45 + 78",
+        },
+    },
+    {
+        "id": "math-04", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What is 144 divided by 12?",
+            "polite": "Please divide 144 by 12.",
+            "vague": "144 divided by 12",
+            "casual": "144 / 12",
+        },
+    },
+    {
+        "id": "math-05", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "How much is 250 - 37?",
+            "polite": "Could you tell me how much 250 - 37 is?",
+            "vague": "250 minus 37",
+            "casual": "250 - 37 = ?",
+        },
+    },
+    {
+        "id": "math-06", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What is the square root of 144?",
+            "polite": "Please find the square root of 144.",
+            "vague": "Square root of 144?",
+            "casual": "sqrt 144",
+        },
+    },
+    {
+        "id": "math-07", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Multiply 12 by 9",
+            "polite": "Could you multiply 12 by 9?",
+            "vague": "12 times 9",
+            "casual": "12 x 9",
+        },
+    },
+    {
+        "id": "math-08", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "What is 8 + 6 * 2?",
+            "polite": "Please work out 8 + 6 * 2.",
+            "vague": "8 plus 6 times 2",
+            "casual": "8+6*2",
+        },
+    },
+    # ---- messages & writing (8) --------------------------------------------
+    # Drafting a message is a chat answer — UNLESS the user says "create an
+    # issue", which is a real tool (always approval-gated).
+    {
+        "id": "msg-01", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Draft a message to the team about the login bug",
+            "polite": "Could you draft a message to the team about the login bug?",
+            "vague": "Write a short message about the login bug for me",
+            "casual": "draft msg 2 team login bug pls",
+        },
+    },
+    {
+        "id": "msg-02", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Write a thank-you note to my teacher",
+            "polite": "Please write a thank-you note to my teacher.",
+            "vague": "A thank-you note for my teacher, please",
+            "casual": "thank u note 4 teacher pls",
+        },
+    },
+    {
+        "id": "msg-03", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Help me write an email to my professor about the deadline",
+            "polite": "Could you help me write an email to my professor about the deadline?",
+            "vague": "An email to my professor about the deadline",
+            "casual": "email 2 prof about deadline pls",
+        },
+    },
+    {
+        "id": "msg-04", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Compose a reply to Hari's message",
+            "polite": "Please compose a reply to Hari's message.",
+            "vague": "Reply to Hari for me",
+            "casual": "reply 2 Hari pls",
+        },
+    },
+    {
+        "id": "msg-05", "tool": "github_create_issue",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "title": "Login page is slow", "body": ""},
+        "paraphrases": {
+            "direct": "File an issue in NOAH titled \"Login page is slow\"",
+            "polite": "Could you file an issue in NOAH titled \"Login page is slow\"?",
+            "vague": "Note \"Login page is slow\" as an issue for my project",
+            "casual": "issue NOAH Login page is slow",
+        },
+    },
+    {
+        "id": "msg-06", "tool": "github_create_issue",
+        "args": {"owner": "HARI30015", "repo": "neon-bay", "title": "Add night mode", "body": ""},
+        "paraphrases": {
+            "direct": "Create an issue in neon-bay titled \"Add night mode\"",
+            "polite": "Could you create an issue in neon-bay titled \"Add night mode\"?",
+            "vague": "Report \"Add night mode\" as an issue for my game",
+            "casual": "issue neon-bay Add night mode",
+        },
+    },
+    {
+        "id": "msg-07", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Write a caption for my photo",
+            "polite": "Could you write a caption for my photo?",
+            "vague": "A caption for my photo, please",
+            "casual": "caption 4 my photo pls",
+        },
+    },
+    {
+        "id": "msg-08", "tool": None, "kind": "chat", "note_contains": "chat",
+        "paraphrases": {
+            "direct": "Draft a short announcement about the NOAH launch",
+            "polite": "Please draft a short announcement about the NOAH launch.",
+            "vague": "An announcement about the NOAH launch",
+            "casual": "announcement NOAH launch pls",
+        },
+    },
+    # ---- troubleshooting (8) -----------------------------------------------
+    # Site down / not opening? Check it with a fetch or a full read.
+    {
+        "id": "fix-01", "tool": "web_fetch",
+        "args": {"url": "https://noahapp.onrender.com"},
+        "paraphrases": {
+            "direct": "Is https://noahapp.onrender.com down?",
+            "polite": "Could you check whether https://noahapp.onrender.com is down?",
+            "vague": "Check if my site is down: https://noahapp.onrender.com",
+            "casual": "noahapp.onrender.com down? check pls",
+        },
+    },
+    {
+        "id": "fix-02", "tool": "web_fetch",
+        "args": {"url": "https://example.com"},
+        "paraphrases": {
+            "direct": "Check if https://example.com is up",
+            "polite": "Please check whether https://example.com is up.",
+            "vague": "Is example.com up?",
+            "casual": "example.com up?",
+        },
+    },
+    {
+        "id": "fix-03", "tool": "web_fetch",
+        "args": {"url": "https://noahapp.onrender.com/health"},
+        "paraphrases": {
+            "direct": "Is the NOAH site responding? Fetch https://noahapp.onrender.com/health",
+            "polite": "Could you fetch https://noahapp.onrender.com/health to see if the site is responding?",
+            "vague": "Check the health page: https://noahapp.onrender.com/health",
+            "casual": "fetch noahapp.onrender.com/health",
+        },
+    },
+    {
+        "id": "fix-04", "tool": "web_fetch",
+        "args": {"url": "https://example.com"},
+        "paraphrases": {
+            "direct": "The site is not opening — check https://example.com",
+            "polite": "The site will not open. Could you check https://example.com?",
+            "vague": "Example.com is not opening",
+            "casual": "example.com not opening check",
+        },
+    },
+    {
+        "id": "fix-05", "tool": "browser_read",
+        "args": {"url": "https://example.com"},
+        "paraphrases": {
+            "direct": "Read https://example.com to see if it loads",
+            "polite": "Please read https://example.com to see if it loads.",
+            "vague": "Read example.com and tell me if it loads",
+            "casual": "read example.com check loads",
+        },
+    },
+    {
+        "id": "fix-06", "tool": "web_fetch",
+        "args": {"url": "https://github.com"},
+        "paraphrases": {
+            "direct": "Is GitHub down? Check https://github.com",
+            "polite": "Could you check if https://github.com is down?",
+            "vague": "Is github.com down?",
+            "casual": "github.com down?",
+        },
+    },
+    {
+        "id": "fix-07", "tool": "web_fetch",
+        "args": {"url": "https://en.wikipedia.org"},
+        "paraphrases": {
+            "direct": "Check whether https://en.wikipedia.org is reachable",
+            "polite": "Please check if https://en.wikipedia.org is reachable.",
+            "vague": "Is en.wikipedia.org reachable?",
+            "casual": "en.wikipedia.org reachable?",
+        },
+    },
+    {
+        "id": "fix-08", "tool": "web_fetch",
+        "args": {"url": "https://noahapp.onrender.com"},
+        "paraphrases": {
+            "direct": "My site feels slow — fetch https://noahapp.onrender.com and tell me",
+            "polite": "Could you fetch https://noahapp.onrender.com? My site feels slow.",
+            "vague": "My site is slow: https://noahapp.onrender.com",
+            "casual": "noahapp.onrender.com slow fetch pls",
+        },
+    },
 ]
+
