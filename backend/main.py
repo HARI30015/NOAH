@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -121,11 +122,44 @@ class _Conn:
         return _Result(cursor, self._pg)
 
 
+def _pg_conninfo():
+    """Connection info for Postgres, forcing IPv4.
+
+    Supabase's db host resolves to IPv6 first, and Render's free instances
+    have no IPv6 route ("Network is unreachable"), so a plain
+    psycopg.connect(DATABASE_URL) fails there even though the address,
+    user and password are all right. Resolving the host to an IPv4 address
+    and passing it as hostaddr (keeping host= for TLS verification) fixes
+    it. Falls back to the plain URL if IPv4 resolution fails.
+    """
+    from urllib.parse import parse_qsl, unquote, urlparse
+
+    u = urlparse(DATABASE_URL)
+    info = {
+        "host": u.hostname,
+        "port": u.port or 5432,
+        "dbname": (u.path or "/postgres").lstrip("/"),
+        "user": unquote(u.username or ""),
+        "password": unquote(u.password or ""),
+    }
+    for key, value in parse_qsl(u.query):
+        info[key] = value
+    try:
+        resolved = socket.getaddrinfo(
+            u.hostname, u.port or 5432, socket.AF_INET, socket.SOCK_STREAM
+        )
+        if resolved:
+            info["hostaddr"] = resolved[0][4][0]
+    except Exception as exc:  # noqa: BLE001 - fall back to plain connect
+        _log.warning("IPv4 lookup for database host failed: %s", exc)
+    return info
+
+
 def get_db():
     """Open a fresh connection. Each request gets its own."""
     ensure_db()
     if USE_PG:
-        raw = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        raw = psycopg.connect(**_pg_conninfo(), row_factory=dict_row)
         return _Conn(raw, True)
     raw = sqlite3.connect(DB_PATH)
     raw.row_factory = sqlite3.Row
