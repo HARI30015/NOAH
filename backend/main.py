@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from tools import TOOLS, ToolError, run_tool
+import sites  # Step 2c site registry (data, no imports from main)
 
 # --- Settings (env only, with safe local defaults) ---------------------------
 BASE_DIR = Path(__file__).resolve().parent
@@ -676,6 +677,8 @@ def _describe_step(tool, args):
         )
     if tool == "web_fetch":
         return f"Fetch {args.get('url', '?')}"
+    if tool == "browser_read":
+        return f"Read the page {args.get('url', '?')}"
     if tool == "github_write_file":
         return (
             f"Write {args.get('path', '?')} in "
@@ -727,121 +730,372 @@ def _validate_steps(raw_steps):
     return steps, notes
 
 
+# --- Step 2c: prompt-variation training for the rule planner ----------------
+# The planner has to understand the same ask written many ways: short
+# commands, polite requests, vague asks ("my project"), and casual text
+# with typos/shorthand. These tables are the training: what the words
+# mean, and what NOAH assumes when the user leaves details out.
+# Defaults: "my" = HARI30015 (this user's GitHub), "my project" = NOAH.
+_TYPO_MAP = {
+    "lst": "list", "reops": "repos", "reps": "repos", "redme": "readme",
+    "pls": "please", "plz": "please", "upd8": "update", "shw": "show",
+    "wats": "what is", "u": "you", "ur": "your", "em": "them",
+    "thx": "thanks",
+}
+_STOPWORDS = {
+    "list", "show", "the", "my", "a", "an", "of", "for", "user", "public",
+    "all", "what", "check", "look", "please", "repos", "repositories",
+    "repo", "github", "me", "your", "you", "is", "are", "has", "have",
+    "does", "do", "on", "in", "to", "with", "and", "by", "this", "that",
+    "it", "as", "at", "from", "open", "read", "fetch", "get", "up", "out",
+    "new", "file", "issue", "title", "titled", "called", "kindly", "would",
+    "could", "can", "will", "just", "here", "there", "org", "organisation",
+    "organization", "account", "know", "say", "says", "put", "note", "down",
+    # "NOAH" is the product/repo name, never a GitHub username.
+    "noah",
+}
+_PROJECT_WORDS = {
+    "game": "neon-bay",
+    "guide": "hyd-tech-guide",
+    "skill portal": "kshetra-skill-portal",
+    "skillswap": "skillswap-java",
+    "rocketride": "rocketride-server",
+    "hydradb": "hydradb",
+    "noah": "NOAH",
+    "neon-bay": "neon-bay",
+    "neon bay": "neon-bay",
+    "hyd-tech-guide": "hyd-tech-guide",
+    "kshetra-skill-portal": "kshetra-skill-portal",
+    "kshetra": "kshetra-skill-portal",
+}
+_FILE_ALIASES = {
+    "chat page file": "frontend/chat.html",
+    "chat page": "frontend/chat.html",
+    "main backend file": "backend/main.py",
+    "tools file": "backend/tools.py",
+    "plan doc": "docs/NOAH-PLAN.md",
+    "deploy config": "render.yaml",
+    "docker file": "Dockerfile",
+    "dockerfile": "Dockerfile",
+    "packages": "backend/requirements.txt",
+    "notes file": "NOTES.md",
+    "todo file": "TODO.md",
+    "changelog": "CHANGELOG.md",
+    "readme": "README.md",
+}
+
+
+def _norm_instruction(text):
+    """Lowercase + fix common typos/shorthand, word by word."""
+    low = re.sub(r"[?!]+", " ", text.strip().lower())
+    words = [_TYPO_MAP.get(w, w) for w in low.split()]
+    words = ["for" if w == "4" else w for w in words]
+    return " ".join(words)
+
+
+_TLDS = {
+    "com", "org", "net", "io", "dev", "ai", "co", "in", "gov", "edu",
+    "info", "me", "app", "xyz", "uk", "us", "de", "fr", "jp", "au",
+    "ca", "nl", "se", "ch", "it", "es", "br", "kr", "tw", "hk", "sg",
+    "nz", "za", "mx", "pl", "be", "dk", "no", "fi", "at", "ie", "pt",
+    "gr", "cz", "hu", "ro", "il", "sa", "ae", "ng", "ke", "gh",
+}
+
+
+def _clean_url(u):
+    u = u.rstrip(".,")
+    if u.endswith(")") and "(" not in u:
+        u = u[:-1]
+    return u
+
+
+def _extract_url(norm):
+    """A URL in the text (full, or a bare domain) -> (full url, raw token).
+
+    A bare domain must end in a real TLD: without that check, file names
+    like README.md or tools.py look like domains ("readme.md", "tools.py")
+    and break every read-file plan.
+    """
+    m = re.search(r"https?://\S+", norm, re.IGNORECASE)
+    if m:
+        raw = _clean_url(m.group(0))
+        return raw, raw
+    m = re.search(
+        r"\b((?:www\.)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*\.[a-z]{2,}(?:/[^\s.,)]*)?)",
+        norm,
+        re.IGNORECASE,
+    )
+    if m:
+        host = m.group(1).split("/")[0]
+        if host.rsplit(".", 1)[-1].lower() in _TLDS:
+            return "https://" + _clean_url(m.group(1)).lower(), m.group(1)
+    return None, None
+
+
+def _extract_username(norm):
+    """A GitHub username in the text, or HARI30015 for 'my'.
+
+    Repo names are never usernames ("README of neon-bay" must not make
+    the owner "neon-bay") — candidates matching a known repo are skipped.
+    """
+    _repos = {v.lower() for v in _PROJECT_WORDS.values()}
+
+    def _ok(name):
+        return name not in _STOPWORDS and name not in _repos
+
+    if re.search(r"\bmy\b|\bmy own\b|\bi have\b", norm):
+        return "HARI30015"
+    for pattern in (
+        r"\b([a-z0-9][a-z0-9-]{0,38})'s\b",
+        r"\b(?:repos?|repositories)\s+(?:of|for|under|belonging to)\s+(?:(?:the|user)\s+)*([a-z0-9][a-z0-9-]{0,38})\b",
+        r"\buser\s+([a-z0-9][a-z0-9-]{0,38})\b",
+        r"\bowned by\s+([a-z0-9][a-z0-9-]{0,38})\b",
+        r"\b(?:does|do)\s+([a-z0-9][a-z0-9-]{0,38})\s+have\b",
+        r"\b(?:look up|look at|check out)\s+([a-z0-9][a-z0-9-]{0,38})\b",
+        r"\b([a-z0-9][a-z0-9-]{0,38})\s+(?:org|organisation|organization)\s+(?:repos?|repositories)\b",
+        r"\b([a-z0-9][a-z0-9-]{0,38})\s+on\s+github\b",
+        r"\b(?:has|of|for)\s+([a-z0-9][a-z0-9-]{0,38})\b",
+    ):
+        for m in re.finditer(pattern, norm):
+            if _ok(m.group(1)):
+                return m.group(1)
+    for m in re.finditer(
+        r"\b([a-z0-9][a-z0-9-]{0,38})(?:\s+(?:public|own|all|the))*\s+(?:repos?|repositories)\b",
+        norm,
+    ):
+        if _ok(m.group(1)):
+            return m.group(1)
+    return None
+
+
+def _extract_repo(norm):
+    """A repo name in the text -> (owner or None, repo or None)."""
+    m = re.search(r"\b([a-z0-9][a-z0-9_.-]{0,38})/([a-z0-9][a-z0-9_.-]{0,99})\b", norm)
+    if m and not re.search(r"\.(md|py|html|yaml|yml|txt|json|toml)$", m.group(2)):
+        return m.group(1), m.group(2)
+    if "my project" in norm or "my repo" in norm:
+        for phrase, repo in _PROJECT_WORDS.items():
+            if phrase in norm and phrase != "noah":
+                return None, repo
+        return None, "NOAH"
+    for phrase, repo in _PROJECT_WORDS.items():
+        if phrase in norm:
+            return None, repo
+    for pattern in (
+        r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+(?:repo|repository)\b",
+        r"\b(?:repo|repository)\s+([a-z0-9][a-z0-9_.-]{0,99})\b",
+        r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+readme\b",
+    ):
+        for m in re.finditer(pattern, norm):
+            if m.group(1) not in _STOPWORDS:
+                return None, m.group(1)
+    return None, None
+
+
+def _extract_path(norm):
+    """A file path in the text, via alias or an explicit path."""
+    for phrase, path in sorted(_FILE_ALIASES.items(), key=lambda kv: -len(kv[0])):
+        if phrase in norm:
+            return path
+    m = re.search(r"\b([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+\.[a-z0-9]{1,5})\b", norm)
+    if m:
+        return m.group(1)
+    m = re.search(r"\b([a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml))\b", norm)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _extract_quoted(text):
+    """Text inside double quotes, from the original (case kept)."""
+    m = re.search(r'"([^"]+)"', text)
+    return m.group(1).strip() if m else None
+
+
+def _extract_write_content(text, norm, path, repo):
+    """The new file content: quoted text, or what follows add/saying/with,
+    or the leftover words after the file/repo/intent words are removed."""
+    quoted = _extract_quoted(text)
+    if quoted:
+        return quoted
+    m = re.search(r"\badd (?:the line |a line )?(.+)$", norm)
+    if m:
+        return m.group(1).strip().strip("\"'").rstrip(".")
+    m = re.search(r"\b(?:saying|with the text|with)\s+(.+)$", norm)
+    if m:
+        return m.group(1).strip().strip("\"'").rstrip(".")
+    drop = {
+        "update", "edit", "change", "add", "create", "make", "new", "file",
+        "readme", "please", "in", "the", "my", "to",
+    }
+    words = [
+        w for w in norm.split()
+        if w not in drop and w != (path or "").lower() and w != (repo or "").lower()
+    ]
+    return " ".join(words).strip().strip("\"'").rstrip(".")
+
+
+def _extract_issue_title(text, norm, repo):
+    """Issue title: quoted, after titled/called, or after 'issue <repo>'."""
+    quoted = _extract_quoted(text)
+    if quoted:
+        return quoted
+    m = re.search(r"\b(?:titled|called)\s+(.+)$", norm)
+    if m:
+        return m.group(1).strip().strip("\"'").rstrip(".")
+    m = re.search(r"\bissue\b\s*(?:in\s+)?(?:[a-z0-9_.-]+\s+)?(.+)$", norm)
+    if m:
+        title = m.group(1).strip()
+        if repo and title.lower().startswith(repo.lower()):
+            title = title[len(repo):].strip()
+        return title.strip("\"'").rstrip(".")
+    return ""
+
+
 def _rule_plan(instruction):
-    """Deterministic planner used when no Gemini key is set (local tests)."""
+    """Deterministic planner, trained on the eval paraphrases (see evals.py).
+
+    Understands the same ask as a short command, a polite request, a vague
+    ask (defaults: my = HARI30015, my project = NOAH, branch = main), and
+    casual text with typos/shorthand. Never invents a tool: if nothing
+    matches, it returns no steps and says what it can do.
+    """
     text = instruction.strip()
-    low = text.lower()
     steps, notes = [], []
 
-    url_match = re.search(r"https?://\S+", text)
-    user_match = re.search(r"(?:user|of|for)\s+([A-Za-z0-9][A-Za-z0-9-]{0,38})", text)
-    username = None
-    if "hari" in low:
-        username = "HARI30015"
-    elif user_match and user_match.group(1).lower() != "noah":
-        # "of NOAH" names the repo, not a user — never treat the repo name
-        # as a GitHub username, or every step points at NOAH/NOAH.
-        username = user_match.group(1)
-    repo_match = re.search(r"\b([A-Za-z0-9_.-]+)\s+repo\b", text, re.IGNORECASE)
-    repo = None
-    if "noah" in low:
+    # URL first, from the original text: lowercasing would corrupt the
+    # path of URLs like .../wiki/Artificial_intelligence.
+    url, raw_url = _extract_url(text)
+    text_wo_url = text.replace(raw_url, " ") if raw_url else text
+    # Quoted spans are payload ("Built by Hari."), not instruction: the
+    # words inside must never be read as a username, repo or file.
+    text_wo_url = re.sub(r'"[^"]*"', " ", text_wo_url)
+    norm = _norm_instruction(text_wo_url)
+    owner, repo = _extract_repo(norm)
+    username = _extract_username(norm) or owner
+    owner = owner or username or "HARI30015"
+    if not repo and re.search(r"\bmy\b", norm):
         repo = "NOAH"
-    elif repo_match:
-        repo = repo_match.group(1)
+    path = _extract_path(norm)
 
-    if re.search(r"\b(list|show|what)\b.*\brepos?\b", low) or (
-        re.search(r"\brepos?\b", low) and username
-    ):
-        if username:
+    # 1. Create an issue ("issue" anywhere, or "report <quoted title>").
+    if "issue" in norm or (re.search(r"\breport\b", norm) and _extract_quoted(text)):
+        title = _extract_issue_title(text, norm, repo)
+        if title and repo:
+            args = {"owner": owner, "repo": repo, "title": title, "body": ""}
             steps.append(
                 TaskStep(
-                    tool="github_list_repos",
-                    args={"username": username},
-                    description=_describe_step("github_list_repos", {"username": username}),
+                    tool="github_create_issue", args=args,
+                    needs_approval=True,
+                    description=_describe_step("github_create_issue", args),
                 )
             )
-    if "readme" in low:
-        if repo:
+            return steps, ""
+    # 2. Write a file (update/edit/create a file with a path).
+    if path and re.search(r"\b(update|edit|change|add|create|make|new|put)\b", norm):
+        content = _extract_write_content(text, norm, path, repo)
+        if content and repo:
+            verb = "Update" if re.search(r"\b(update|edit|change)\b", norm) else "Create"
             args = {
-                "owner": username or "HARI30015",
-                "repo": repo,
-                "path": "README.md",
-                "ref": "main",
+                "owner": owner, "repo": repo, "path": path,
+                "content": content, "message": f"{verb} {path}",
+                "branch": "main",
             }
             steps.append(
                 TaskStep(
-                    tool="github_read_file", args=args, description=_describe_step("github_read_file", args)
+                    tool="github_write_file", args=args,
+                    needs_approval=True,
+                    description=_describe_step("github_write_file", args),
                 )
             )
-    if url_match:
-        args = {"url": url_match.group(0).rstrip(".,)")}
-        steps.append(
-            TaskStep(tool="web_fetch", args=args, description=_describe_step("web_fetch", args))
-        )
-
-    # Step 2b (write tools): always approval-gated. Content comes from a
-    # quoted string in the instruction; without one the step is still
-    # planned (needs_approval=true) but the tool refuses at run time and
-    # says what to add — the planner never invents file content.
-    quoted = re.search(r'"([^"]+)"', text)
-    if repo and "issue" in low and re.search(r"\b(create|open|file|new)\b", low):
-        if quoted:
-            title = quoted.group(1)
-        else:
-            title = re.sub(
-                r"(?i)^.*?\bissue\b\s*(in|on|for|to|about)?\s*", "", text
-            ).strip() or text
-        args = {
-            "owner": username or "HARI30015",
-            "repo": repo,
-            "title": title,
-            "body": "",
-        }
-        steps.append(
-            TaskStep(
-                tool="github_create_issue",
-                args=args,
-                needs_approval=True,
-                description=_describe_step("github_create_issue", args),
-            )
-        )
-    if repo and "readme" in low and re.search(r"\b(update|write|edit|change|add)\b", low):
-        args = {
-            "owner": username or "HARI30015",
-            "repo": repo,
-            "path": "README.md",
-            "content": quoted.group(1) if quoted else None,
-            "message": "Update README via NOAH",
-            "branch": "main",
-        }
-        steps.append(
-            TaskStep(
-                tool="github_write_file",
-                args=args,
-                needs_approval=True,
-                description=_describe_step("github_write_file", args),
-            )
-        )
-        if not quoted:
+            return steps, ""
+        if repo:
             notes.append(
-                "No new content was given for the README write — put the exact "
+                "No new content was given for the file write — put the exact "
                 'line in quotes, e.g. update the README to add "Hello from NOAH".'
             )
+    # 3. List repos (can sit next to a read/fetch step in one plan).
+    if re.search(r"\b(repos?|repositories)\b", norm) and username:
+        args = {"username": username}
+        steps.append(
+            TaskStep(
+                tool="github_list_repos", args=args,
+                description=_describe_step("github_list_repos", args),
+            )
+        )
+    # 4. Read a file from a repo (readme / path / alias). A path plus a
+    # repo with no write/issue intent is a read — questions like "what is
+    # in the skillswap readme?" carry no read verb at all.
+    if path and repo:
+        args = {"owner": owner, "repo": repo, "path": path, "ref": "main"}
+        steps.append(
+            TaskStep(
+                tool="github_read_file", args=args,
+                description=_describe_step("github_read_file", args),
+            )
+        )
+    # 5. Read a web page like a browser ("read this article/page ... URL").
+    if url and re.search(r"\bread\b", norm):
+        args = {"url": url}
+        steps.append(
+            TaskStep(
+                tool="browser_read", args=args,
+                description=_describe_step("browser_read", args),
+            )
+        )
+    # 6. Fetch a web page.
+    elif url:
+        args = {"url": url}
+        steps.append(
+            TaskStep(
+                tool="web_fetch", args=args,
+                description=_describe_step("web_fetch", args),
+            )
+        )
+    # 7. "Show Google's GitHub stuff" — a username + GitHub, no repos word.
+    if not steps and username and "github" in norm:
+        args = {"username": username}
+        steps.append(
+            TaskStep(
+                tool="github_list_repos", args=args,
+                description=_describe_step("github_list_repos", args),
+            )
+        )
 
     if not steps:
         notes.append(
             "I can't do that with the tools I have yet. This slice has "
             "read-only GitHub (list public repos, read a file from a public repo), "
-            "fetching a public web page, and — with GitHub connected and your "
+            "reading public web pages, and — with GitHub connected and your "
             "approval — writing a file or creating an issue in a repo."
         )
     return steps, " ".join(notes)
 
 
-def plan_instruction(instruction):
-    """Ask Gemini for a plan; fall back to rules when no key is set."""
+def plan_instruction(instruction, connections=None):
+    """Ask Gemini for a plan; fall back to rules when no key is set.
+
+    `connections` is the set of provider names the user has connected
+    (e.g. {"github"}). Planned steps that need a missing connection are
+    dropped with a clear note (see sites.py) instead of running blind.
+    """
     if not os.environ.get("GEMINI_API_KEY", ""):
-        return _rule_plan(instruction)
+        steps, note = _rule_plan(instruction)
+    else:
+        steps, note = _gemini_plan(instruction)
+    steps, check_note = sites.check_steps(steps, connections)
+    notes = [n for n in (note, check_note) if n]
+    if not steps:
+        unsupported = sites.unsupported_note(instruction)
+        if unsupported:
+            notes = [unsupported]
+        elif not notes:
+            notes.append("No usable steps could be planned from that instruction.")
+    return steps, " ".join(notes)
+
+
+def _gemini_plan(instruction):
+    """Plan with Gemini; fall back to the rule planner on any failure."""
     tool_list = "\n".join(
         f"- {name}: {info['description']} Args: {json.dumps(info['args'])}"
         + (
@@ -855,13 +1109,23 @@ def plan_instruction(instruction):
         "You are NOAH's planner. Break the user's instruction into a short list "
         "of steps using ONLY these tools:\n"
         f"{tool_list}\n"
-        "Reply with JSON ONLY: a list of objects, each with keys "
+        "Rules:\n"
+        "- Reply with JSON ONLY: a list of objects, each with keys "
         '"tool", "args" (object), "needs_approval" (true for github_write_file '
         'and github_create_issue, false for the read-only tools), '
-        '"description" (one short line). For github_write_file, "content" must '
-        "be the FULL new file content and \"message\" a short commit message. "
-        "If the instruction needs anything else, return an empty list. "
-        "Do not invent tools.\n\n"
+        '"description" (one short line).\n'
+        "- Defaults: when the user says 'my', the GitHub owner is HARI30015; "
+        "when they say 'my project', the repo is NOAH; branch/ref is 'main'.\n"
+        "- web_fetch is a quick fetch (title + first text); browser_read reads "
+        "a page in full — use browser_read when the user says 'read this "
+        "article/page' and web_fetch when they say 'fetch'.\n"
+        "- For github_write_file, 'content' must be the FULL new file content "
+        "and 'message' a short commit message. If the user only gave a line "
+        "to add, use that line as the content.\n"
+        "- For github_create_issue, 'title' is the issue title.\n"
+        "- If the instruction needs anything else, or names a site NOAH cannot "
+        "act on (Instagram, Facebook, WhatsApp, or any site needing a password "
+        "login), return an empty list. Do not invent tools.\n\n"
         f"Instruction: {instruction}"
     )
     try:
@@ -881,8 +1145,6 @@ def plan_instruction(instruction):
         notes.append("Gemini did not return a JSON plan; used the rule planner instead.")
         return steps, " ".join(notes)
     steps, notes = _validate_steps(raw)
-    if not steps and not notes:
-        notes.append("No usable steps could be planned from that instruction.")
     return steps, " ".join(notes)
 
 
@@ -911,6 +1173,15 @@ def _verify_step(step, ran, result, error, github_token=None):
     if step.tool == "web_fetch":
         if isinstance(result, dict) and (result.get("title") or result.get("text")):
             return "done", f"Fetched {result.get('title') or result.get('url', '?')}."
+        return "unclear", "The page came back empty."
+    if step.tool == "browser_read":
+        if isinstance(result, dict) and (result.get("title") or result.get("text")):
+            note = result.get("note", "")
+            return (
+                "done",
+                f"Read {result.get('title') or result.get('url', '?')} "
+                f"({len(result.get('text', ''))} chars).{(' ' + note) if note else ''}",
+            )
         return "unclear", "The page came back empty."
     if step.tool == "github_write_file":
         if not isinstance(result, dict) or not result.get("commit_sha"):
@@ -993,7 +1264,11 @@ def tasks_plan(req: PlanRequest, user=Depends(get_current_user)):
     instruction = req.instruction.strip()
     if not instruction:
         raise HTTPException(status_code=400, detail="Instruction is empty")
-    steps, note = plan_instruction(instruction)
+    try:
+        connections = {c["provider"] for c in _list_connections(user["id"])}
+    except Exception:
+        connections = set()
+    steps, note = plan_instruction(instruction, connections=connections)
     return PlanResponse(instruction=instruction, steps=steps, note=note)
 
 
