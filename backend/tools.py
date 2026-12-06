@@ -12,6 +12,7 @@ API with the user's token; read-back verification helpers live here too.
 
 import base64
 import html
+import http.client
 import ipaddress
 import json
 import re
@@ -52,6 +53,18 @@ TOOLS = {
             "no clicking, no JavaScript rendering in this slice."
         ),
         "args": {"url": "public http(s) URL"},
+        "read_only": True,
+    },
+    "supabase_read_table": {
+        "description": (
+            "Read rows from one table in the user's Supabase project "
+            "(needs the user's connected Supabase project ref + API key)."
+        ),
+        "args": {
+            "project_ref": "Supabase project ref (20 lowercase letters/digits); omit to use the saved connection",
+            "table": "table name, e.g. users",
+            "limit": "max rows, default 20",
+        },
         "read_only": True,
     },
     "github_write_file": {
@@ -107,17 +120,32 @@ def _get_json(url):
 
 def _get_text(url, accept):
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return resp.read(MAX_BODY).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise ToolError(f"Not found (404): {url}")
-        raise ToolError(f"HTTP {e.code} fetching {url}")
-    except urllib.error.URLError as e:
-        raise ToolError(f"Network error: {e.reason}")
-    except TimeoutError:
-        raise ToolError("Timed out after 20 seconds")
+    last_error = None
+    for _attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                body = resp.read(MAX_BODY).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ToolError(f"Not found (404): {url}")
+            raise ToolError(f"HTTP {e.code} fetching {url}")
+        except (http.client.IncompleteRead, http.client.RemoteDisconnected) as e:
+            # Truncated/chunked reads happen intermittently (seen against
+            # Render's free tier through this VM's egress proxy): the body
+            # just stops mid-stream. One retry is safe — read-only GET.
+            last_error = e
+            continue
+        except urllib.error.URLError as e:
+            raise ToolError(f"Network error: {e.reason}")
+        except TimeoutError:
+            raise ToolError("Timed out after 20 seconds")
+        if not body.strip():
+            # A 200 with an empty body is the same dropped connection in
+            # another shape — retry once, then fail honestly.
+            last_error = "empty response"
+            continue
+        return body
+    raise ToolError(f"Network error: connection dropped while fetching {url} ({last_error})")
 
 
 def _require_token(token):
@@ -128,6 +156,137 @@ def _require_token(token):
             "then try again. NOAH never asks for your GitHub password."
         )
     return token.strip()
+
+
+def _require_supabase_token(token):
+    """Supabase reads need the user's own Supabase API key. No key, no call."""
+    if not token or not isinstance(token, str) or not token.strip():
+        raise ToolError(
+            "Connect Supabase first — save your Supabase project ref and "
+            "API key in Connections, then try again. NOAH never asks for "
+            "your Supabase password."
+        )
+    return token.strip()
+
+
+def _validate_supabase_ref(project_ref):
+    """A Supabase project ref is 20 lowercase letters/digits.
+
+    Anything else is rejected before any network call, so a typo'd or
+    made-up ref fails cleanly instead of hitting a wrong host.
+    """
+    if not project_ref or not isinstance(project_ref, str):
+        raise ToolError(
+            "supabase_read_table needs a project_ref — connect Supabase in "
+            "Connections, or name the project ref in the instruction."
+        )
+    ref = project_ref.strip().lower()
+    if not re.fullmatch(r"[a-z0-9]{20}", ref):
+        raise ToolError(
+            f"That does not look like a Supabase project ref: {project_ref!r}. "
+            "A project ref is 20 lowercase letters and digits, from your "
+            "Supabase dashboard (Project Settings -> General)."
+        )
+    return ref
+
+
+def _validate_supabase_table(table):
+    if not table or not isinstance(table, str):
+        raise ToolError("supabase_read_table needs a table name")
+    name = table.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,63}", name):
+        raise ToolError(f"Not a valid Supabase table name: {table!r}")
+    return name
+
+
+def supabase_read_table(project_ref, table, limit=20, token=None):
+    """Read rows from one table via the Supabase REST API (PostgREST).
+
+    SSRF safety: the host is always `<ref>.supabase.co` over https, and
+    the ref is format-checked above, so no user input can steer the
+    request at any other host. The token is the user's own Supabase API
+    key (anon/public, or service_role to bypass row-level security);
+    it is sent only to that project's Supabase host, never logged.
+    Returns the rows (capped at 100, JSON-truncated at ~8000 chars).
+    """
+    # Token first: with nothing connected at all, the honest failure is
+    # "Connect Supabase first", not a complaint about a missing ref.
+    token = _require_supabase_token(token)
+    ref = _validate_supabase_ref(project_ref)
+    name = _validate_supabase_table(table)
+    try:
+        limit = int(limit or 20)
+    except (TypeError, ValueError):
+        raise ToolError(f"supabase_read_table limit must be a number, got {limit!r}")
+    limit = max(1, min(100, limit))
+    url = (
+        f"https://{ref}.supabase.co/rest/v1/{urllib.parse.quote(name)}"
+        f"?select=*&limit={limit}"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "apikey": token,
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ToolError(
+                "Supabase rejected the saved key (401/403). Reconnect "
+                "Supabase with a fresh key in Connections."
+            )
+        if e.code == 404:
+            raise ToolError(
+                f"Table {name!r} was not found in that Supabase project "
+                "(404). Check the table name."
+            )
+        raise ToolError(f"Supabase returned HTTP {e.code} reading {name!r}.")
+    except urllib.error.URLError as e:
+        raise ToolError(
+            f"Could not reach Supabase project {ref!r} — check the project "
+            f"ref. ({e.reason})"
+        )
+    except (http.client.RemoteDisconnected, ConnectionError):
+        # Same wildcard-DNS case as the timeout below: a nonexistent ref
+        # gets an address and the far end just closes the connection.
+        raise ToolError(
+            f"Could not reach Supabase project {ref!r} — check the project "
+            "ref. (connection closed)"
+        )
+    except TimeoutError:
+        # *.supabase.co resolves through a wildcard, so even a nonexistent
+        # project ref gets an address and the connect hangs until the
+        # timeout instead of failing DNS. A timeout is still "unreachable".
+        raise ToolError(
+            f"Could not reach Supabase project {ref!r} — check the project "
+            "ref. (timed out after 20 seconds)"
+        )
+    if not isinstance(data, list):
+        raise ToolError(f"Supabase returned an unexpected result reading {name!r}.")
+    rows = data
+    text = json.dumps(rows)
+    if len(text) > 8000:
+        # Keep the first rows that fit, and say so — never silently cut a row.
+        kept = []
+        for row in rows:
+            if len(json.dumps(kept + [row])) > 8000:
+                break
+            kept.append(row)
+        rows = kept
+    return {
+        "project_ref": ref,
+        "table": name,
+        "limit": limit,
+        "count": len(rows),
+        "rows": rows,
+        "truncated": len(rows) < len(data),
+    }
 
 
 def _gh_request(method, url, token, body=None):
@@ -423,12 +582,14 @@ def browser_read(url):
     return {"url": url.strip(), "title": title, "text": text[:5000]}
 
 
-def run_tool(name, args, token=None):
+def run_tool(name, args, token=None, supabase=None):
     """Dispatch one planned step. Raises ToolError for unknown tools.
 
     `token` is the calling user's own GitHub token (when they connected
-    GitHub). It is only used for write tools and is never stored in a plan
-    or logged.
+    GitHub). `supabase` is the calling user's Supabase connection as a
+    dict {"token": ..., "project_ref": ...} (when they connected
+    Supabase); it is only used for the Supabase read tool. Both are
+    never stored in a plan or logged.
     """
     if name not in TOOLS:
         raise ToolError(
@@ -436,6 +597,14 @@ def run_tool(name, args, token=None):
         )
     if not isinstance(args, dict):
         raise ToolError(f"Tool {name} needs arguments as an object, got {type(args).__name__}")
+    if name == "supabase_read_table":
+        sb = supabase or {}
+        return supabase_read_table(
+            args.get("project_ref") or sb.get("project_ref"),
+            args.get("table"),
+            args.get("limit", 20),
+            token=sb.get("token"),
+        )
     if name == "github_list_repos":
         return github_list_repos(args.get("username"))
     if name == "github_read_file":

@@ -11,14 +11,14 @@ fixing the failures. The two suites are the training loop.
 
 | Suite | What it tests | Size (2026-12-06) |
 |---|---|---|
-| `eval_runner.py` (planner-only) | `plan_instruction` — does the planner pick the right tool, args, or the right honest note, for each phrasing? | **130 tasks x 4 styles = 520 cases** |
-| `bench_run.py` (end-to-end) | plan + execute + verify against live reference values (or gate probes / refusal notes) | **41 jobs x 3 phrasings = 123 cases** |
+| `eval_runner.py` (planner-only) | `plan_instruction` — does the planner pick the right tool, args, or the right honest note, for each phrasing? | **138 tasks x 4 styles = 552 cases** |
+| `bench_run.py` (end-to-end) | plan + execute + verify against live reference values (or gate probes / refusal notes) | **45 jobs x 3 phrasings = 135 cases** |
 
 Run them from `backend/` with the venv, no live `DATABASE_URL`:
 
 ```bash
-.venv/bin/python eval_runner.py        # 520 cases, rule planner
-.venv/bin/python bench_run.py --rule   # 123 cases, live calls cached per run
+.venv/bin/python eval_runner.py        # 552 cases, rule planner
+.venv/bin/python bench_run.py --rule   # 135 cases, live calls cached per run
 ```
 
 Both print a pass rate and the failing cases. Fix the planner
@@ -40,16 +40,14 @@ Genre expansion (2026-12-06, round 3) — 8 new genres, 8 eval tasks and
 |---|---|---|---|
 | Research & summarising | 8 (32) | 2 (6) | Fetches 2 pages (one `web_fetch`/`browser_read` step per URL) so the chat can compare/summarise them |
 | Code help | 8 (32) | 2 (6) | Reads the file (`github_read_file`); the explanation itself stays in chat |
-| Data & Supabase reads | 8 (32) | 2 (6) | **No tool yet** — empty plan + honest note: needs a Supabase connection + a tool |
+| Data & Supabase reads | 16 (64) | 6 (18) | Reads one table (`supabase_read_table`, needs the user's Supabase connection: project ref + API key); listing projects/tables, storage and status still only get the honest note |
 | Planning & organising | 8 (32) | 2 (6) | **No tool** — empty plan + note: the plan belongs in chat |
 | Documents & files | 8 (32) | 2 (6) | Reads a project doc (`github_read_file`, e.g. `docs/NOAH-PLAN.md`); summary stays in chat |
 | Maths & calculation | 8 (32) | 2 (6) | **No tool** — empty plan + note: the answer belongs in chat |
 | Messages & writing | 8 (32) | 2 (6) | Drafts in chat; `github_create_issue` only when the user says "create an issue" |
 | Troubleshooting | 8 (32) | 2 (6) | Checks a site with `web_fetch`/`browser_read` (page title proves it is up; `/health` the same way) |
 
-Totals: eval 130 tasks / 520 cases (66 original + 64 new), bench 41
-jobs / 123 cases (25 original + 16 new). Both suites 100% on
-2026-12-06 (eval 520/520, bench 123/123 rule planner).
+Totals: eval 138 tasks / 552 cases (66 original + 64 genre + 8 Supabase-read), bench 45 jobs / 135 cases (25 original + 16 genre + 4 Supabase-read). Eval 100% on 2026-12-06 (552/552, rule planner); bench re-run pending — the Round 4 run's approval timed out mid-run, see `BENCH_RESULTS.md`.
 
 ## What is still missing, per genre
 
@@ -62,10 +60,12 @@ jobs / 123 cases (25 original + 16 new). Both suites 100% on
 - **Code help:** reads the file but cannot run it, test it, or check
   its explanation against a real run. That needs a code sandbox (E2B /
   container), planned for a later step.
-- **Data:** no Supabase / Notion / Todoist / Trello / Google tool
-  exists yet — only registry entries in `sites.py` and the honest note.
-  Each one is one new tool + one connection type, the same pattern as
-  the GitHub write.
+- **Data:** reads one Supabase table (`supabase_read_table`, needs the
+  user's Supabase connection). No writes, no SQL, no listing projects or
+  tables, no storage, no database status, no auth management. Notion /
+  Todoist / Trello / Google still have no tool at all — only registry
+  entries in `sites.py` and the honest note. Each one is one new tool +
+  one connection type, the same pattern as the GitHub write.
 - **Planning:** the plan is chat-only — no calendar, no dates saved,
   no reminders. A dated plan is words, not a scheduled thing.
 - **Documents:** only GitHub-hosted project docs can be read. Local

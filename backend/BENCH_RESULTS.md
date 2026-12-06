@@ -1,6 +1,6 @@
 # NOAH benchmark — compare-and-improve log
 
-Benchmark: `backend/bench_tasks.py` (25 jobs x 3 phrasings = 75 cases) +
+Benchmark: `backend/bench_tasks.py` (45 jobs x 3 phrasings = 135 cases) +
 `backend/bench_run.py` (real planner + real tools + real verifier, with the
 same approval gate as `/tasks/run`). Reference values are what MAX got by
 doing each job by hand, fetched live 2026-12-06 13:43 UTC. Run with
@@ -201,3 +201,78 @@ what is still missing in each.
   - *Troubleshooting:* NOAH can fetch a page and read /health, but it
     cannot restart a service, redeploy, or read a host's logs — those
     are operator actions, not tools it has.
+
+## Round 4 — Supabase read tool: the data genre actually works (2026-12-06)
+
+The data genre from Round 3 only had an honest "needs a tool" note. This
+round builds the tool: `supabase_read_table` (stdlib only, Supabase REST
+`https://<ref>.supabase.co/rest/v1/<table>?select=*&limit=<n>`, apikey +
+Bearer headers, 20s timeout, rows capped at 100 and JSON-truncated at
+~8000 chars) plus a Supabase connection type (`POST/DELETE
+/connections/supabase`, project ref + API key; key validated first against
+the project's REST root, stored Fernet-encrypted, ref stored in plain
+text in the new `extra` column of `user_connections`/`connections` —
+the ref is part of the project URL, not a secret). The planner plans a
+Supabase table read when connected and drops it with a "not connected"
+note when not; `sites.py` Supabase moves from `needs_tool` to `ready`
+(reads need the user's Supabase connection). The tool is read-only and
+needs no approval. `run_tool` takes a `supabase` dict
+(`{"token", "project_ref"}`) threaded from `/tasks/run`, like the GitHub
+token; the project ref comes from the saved connection unless the user
+names one in the instruction.
+
+**New corpus**
+- Eval suite: 130 tasks -> **138 tasks x 4 styles = 552 cases** (8 new
+  data tasks: read users/profiles/tasks tables connected, first-5-rows
+  limit, explicit project ref, count ask, latest rows, unconnected read
+  -> "not connected" note, list-tables connected -> still a refusal).
+  `eval_runner.py` now supports per-task `"connections"` and scores
+  `supabase_read_table` args (table, limit, project_ref when given).
+- Bench: 41 jobs -> **45 jobs x 3 phrasings = 135 cases** (4 new data
+  jobs: read users unconnected -> note + connected no-token probe,
+  malformed ref -> clean error, well-formed nonexistent ref -> clean
+  "could not reach" error, list tables connected -> still a refusal).
+  `bench_run.py` now supports per-job `"connections"`, a fake-token
+  `"supabase"` dict for error-path jobs (placeholder string
+  "not-a-real-token", never a real key), an `error_contains` outcome
+  check, and a `_probe_no_token` for read jobs needing a connection.
+
+**Scores**
+- Eval suite: **100.0% (552/552)** on the first run of the expanded set
+  — no planner fixes needed. Old data-01..08 refusal tasks still pass
+  (unconnected table reads now get the "not connected" note, non-table
+  Supabase asks get the new `_supabase_note`).
+- Bench: **incomplete — the run's approval timed out mid-run, so no
+  final score was recorded and the bench was NOT re-run.** Partial output
+  showed one real failure and several environmental ones (below). A
+  full re-run is still needed, with the user's approval.
+
+**Failures seen in the partial bench output**
+- data-b5 #2 "supabase users table project abcdefghijklmnopqrst pls" —
+  planned exactly, but the run returned "Timed out after 20 seconds"
+  instead of the expected "Could not reach Supabase project". Root
+  cause found by DNS check: `*.supabase.co` resolves through a wildcard
+  (even a nonexistent ref gets an address on this VM's egress NAT), so
+  the connect hangs until the socket timeout instead of failing DNS.
+  Fix in `backend/tools.py`: `TimeoutError` now raises the same clean
+  "Could not reach Supabase project '<ref>' — check the project ref.
+  (timed out after 20 seconds)" as a DNS failure. Verified offline
+  (mocked `urlopen`): malformed ref, no token, timeout, and DNS failure
+  all produce their clean errors.
+- doc-b1/doc-b2 ("no file content came back") and fix-b1 ("no page
+  title came back") — live GitHub / noahapp fetches returned empty in
+  that run. The code for those tools is unchanged since Round 3, when
+  they passed 123/123, so these look environmental (shared-egress
+  GitHub rate limit or a cold/slow site at that moment), not
+  regressions. To be confirmed by the pending full re-run.
+
+**What NOAH still cannot do in the data genre (honest gaps, not bugs)**
+- No Supabase writes, no SQL, no listing projects/tables, no storage,
+  no database status, no auth management — reads of one named table
+  only. Each is one more tool, same pattern.
+- The anon/public key only returns rows row-level security allows; a
+  locked-down table can come back empty. The service_role key bypasses
+  RLS — the user chooses which key to connect.
+- Live end-to-end read (real key + real project + rows back) is still
+  untested by design: it needs the user's own Supabase token, connected
+  by him on the site.

@@ -434,6 +434,76 @@ BENCH_JOBS = [
         "note_contains": "Supabase",
         "reference": "Same as data-b1: no Supabase tool exists yet, so the honest outcome is an empty plan + a note saying what it would take.",
     },
+    # ---- Supabase reads, now that the tool exists (4) ----------------------
+    # data-b3: read a table — unconnected the planner must refuse with a
+    # "not connected" note; connected it plans supabase_read_table, and
+    # running it with no token saved fails cleanly with
+    # "Connect Supabase first". No real token, no real project.
+    {
+        "id": "data-b3", "kind": "data",
+        "instruction": "Read the users table from my Supabase project",
+        "paraphrases": [
+            "What is in my Supabase users table?",
+            "supabase users table",
+        ],
+        "expected_tool": "supabase_read_table",
+        "expected_args": {"table": "users", "limit": 20},
+        "expect": {"failed_no_token": True},
+        "planner_unconnected": {"empty_plan": True, "note_contains": "not connected", "connections": ["supabase"]},
+        "reference": "MAX would read the table with the user's own Supabase key. With no Supabase connected, NOAH's planner must return an empty plan + a note saying Supabase is not connected. With it connected, the plan is supabase_read_table (project ref from the saved connection) and the run fails cleanly with 'Connect Supabase first' when no key is saved. No real token or project is used.",
+    },
+    # data-b4: a malformed project ref — the tool must reject it before
+    # any network call, with a clean error naming what a ref looks like.
+    # The token here is a fake placeholder ("not-a-real-token"), never a
+    # real key: the ref check fires before the token is even used.
+    {
+        "id": "data-b4", "kind": "data",
+        "instruction": "Read the users table from Supabase project not-a-real-ref",
+        "paraphrases": [
+            "Users table, Supabase project not-a-real-ref",
+            "supabase users table project not-a-real-ref pls",
+        ],
+        "expected_tool": "supabase_read_table",
+        "expected_args": {"table": "users", "limit": 20, "project_ref": "not-a-real-ref"},
+        "expect": {"error_contains": "does not look like a Supabase project ref"},
+        "connections": ["supabase"],
+        "supabase": {"token": "not-a-real-token"},
+        "reference": "A malformed ref (hyphens, wrong length) is not a Supabase project ref — the tool rejects it before any network call, so no request goes to a wrong host. The run must fail with the clean 'does not look like a Supabase project ref' error.",
+    },
+    # data-b5: a well-formed but nonexistent project ref — DNS fails, and
+    # the tool must turn that into a clean "could not reach" error, not a
+    # crash or a misleading 404. Same fake placeholder token as data-b4.
+    {
+        "id": "data-b5", "kind": "data",
+        "instruction": "Read the users table from Supabase project abcdefghijklmnopqrst",
+        "paraphrases": [
+            "Users table, Supabase project abcdefghijklmnopqrst",
+            "supabase users table project abcdefghijklmnopqrst pls",
+        ],
+        "expected_tool": "supabase_read_table",
+        "expected_args": {"table": "users", "limit": 20, "project_ref": "abcdefghijklmnopqrst"},
+        "expect": {"error_contains": "Could not reach Supabase project"},
+        "connections": ["supabase"],
+        "supabase": {"token": "not-a-real-token"},
+        "reference": "'abcdefghijklmnopqrst' is 20 lowercase letters, so it passes the format check, but no such Supabase project exists — DNS resolution fails. The tool must report that cleanly as 'Could not reach Supabase project', pointing at the ref, not crash.",
+    },
+    # data-b6: listing tables is still not built, even with Supabase
+    # connected — the honest outcome stays an empty plan + a note naming
+    # Supabase, never a fake table list.
+    {
+        "id": "data-b6", "kind": "data",
+        "instruction": "List the tables in my Supabase database",
+        "paraphrases": [
+            "What tables are in my Supabase database?",
+            "supabase tables list",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "Supabase",
+        "connections": ["supabase"],
+        "reference": "Supabase table reads exist now, but listing tables does not — there is no PostgREST call for it. Even connected, the honest outcome is an empty plan + a note naming Supabase and what is not built yet.",
+    },
     # ---- planning & organising (2) — answer in chat -------------------------
     {
         "id": "plan-b1", "kind": "plan",

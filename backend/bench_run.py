@@ -14,9 +14,12 @@ environment before importing main, so a stray key in the shell cannot
 silently switch the test to the Gemini planner. --gemini keeps the key.
 
 Connections: the planner is called with connections=set() (nothing
-connected) for every job — that is the honest unconnected state. Write
-jobs get an extra probe with connections={"github"} so the approval/token
-gates can be tested without a real token.
+connected) for every job — that is the honest unconnected state — unless
+a job names its own connections (Supabase read jobs plan with Supabase
+connected). Write jobs get an extra probe with connections={"github"} so
+the approval/token gates can be tested without a real token; Supabase
+read jobs get the same treatment with connections={"supabase"} and a
+'Connect Supabase first' probe.
 
 Live tool calls are cached inside one run (same tool+args runs once), so
 the shared GitHub unauthenticated rate limit (60/hr) is not blown by the
@@ -61,13 +64,13 @@ _CACHE = {}
 FETCH_TOOLS = {"web_fetch", "browser_read"}
 
 
-def _cached_run_tool(tool, args, token=None):
+def _cached_run_tool(tool, args, token=None, supabase=None):
     """Run a read tool once per unique (tool, args) inside this run."""
-    key = json.dumps({"tool": tool, "args": args}, sort_keys=True)
+    key = json.dumps({"tool": tool, "args": args, "supabase": bool(supabase)}, sort_keys=True)
     if key in _CACHE:
         return _CACHE[key]
     try:
-        result = run_tool(tool, args, token=token)
+        result = run_tool(tool, args, token=token, supabase=supabase)
         out = (result, None)
     except ToolError as e:
         out = (None, str(e))
@@ -147,6 +150,16 @@ def _check_expect(job, step_results):
         return True, "no plan, as expected"
     if expect.get("refused_without_approval") or expect.get("failed_no_token"):
         return True, "checked in the write-gate probe (see below)"
+    if expect.get("error_contains"):
+        # A job whose run must fail cleanly with a named error (bad
+        # Supabase project ref): every step must fail with that text.
+        for step in step_results:
+            if step["verdict"] == "failed" and expect["error_contains"] in step["reason"]:
+                return True, f"failed cleanly: {step['reason'][:100]}"
+        return False, (
+            f"expected a failure containing {expect['error_contains']!r}, got "
+            f"{[(s['verdict'], s['reason'][:60]) for s in step_results]}"
+        )
     if expect.get("run_fails_clean"):
         for step in step_results:
             if step["verdict"] == "failed" and (
@@ -191,7 +204,7 @@ def _check_expect(job, step_results):
     return True, "outcome matches the reference"
 
 
-def _run_steps(steps, approved_steps):
+def _run_steps(steps, approved_steps, supabase=None):
     """Mirror /tasks/run's gate + verify, in-process, no DB save."""
     out = []
     for i, step in enumerate(steps):
@@ -200,13 +213,29 @@ def _run_steps(steps, approved_steps):
             out.append({"tool": step.tool, "ran": False, "result": None,
                         "verdict": "refused", "reason": "Step needs approval and was not approved."})
             continue
-        result, error = _cached_run_tool(step.tool, step.args or {}, token=None)
+        result, error = _cached_run_tool(step.tool, step.args or {}, token=None, supabase=supabase)
         verdict, reason = main._verify_step(step, True, result, error, github_token=None)
         if error is not None:
             reason = error
         out.append({"tool": step.tool, "ran": True, "result": result if error is None else None,
                     "verdict": verdict, "reason": reason})
     return out
+
+
+def _probe_no_token(job, steps, phrase):
+    """Read jobs that need a connection: with no token saved, every step
+    must fail cleanly with the 'Connect ... first' message (Supabase
+    read probe; write jobs use _probe_write_gates instead)."""
+    probe = _run_steps(steps, approved_steps=list(range(len(steps))))
+    bad = [s for s in probe if s["tool"] == job["expected_tool"]]
+    if not bad or not all(
+        s["verdict"] == "failed" and phrase in s["reason"] for s in bad
+    ):
+        return False, (
+            f"expected {phrase!r} failure: "
+            f"{[(s['tool'], s['verdict'], s['reason'][:60]) for s in probe]}"
+        )
+    return True, f"{phrase!r} when run without a saved connection"
 
 
 def _probe_write_gates(job, steps):
@@ -232,7 +261,12 @@ def run_bench():
     for job in BENCH_JOBS:
         for n, text in enumerate([job["instruction"]] + job["paraphrases"]):
             total += 1
-            steps, note = main.plan_instruction(text, connections=set())
+            # Most jobs run with nothing connected (the honest unconnected
+            # state). A job may name the connections it needs instead —
+            # Supabase read jobs plan with Supabase connected.
+            steps, note = main.plan_instruction(
+                text, connections=set(job.get("connections", []))
+            )
             run_ok, run_detail = True, "no run needed"
             if job.get("planner_unconnected"):
                 # Write job, nothing connected: the planner must return an
@@ -245,16 +279,28 @@ def run_bench():
                     run_ok, run_detail = False, "planner did not refuse cleanly when unconnected"
                 else:
                     plan_verdict, plan_detail = "exact", "empty plan + 'not connected' note, as expected"
-                    conn_steps, _conn_note = main.plan_instruction(text, connections={"github"})
+                    conn_names = set(
+                        job["planner_unconnected"].get("connections", ["github"])
+                    )
+                    conn_steps, _conn_note = main.plan_instruction(text, connections=conn_names)
                     c_verdict, c_detail = _score_plan(job, conn_steps)
                     if c_verdict != "exact":
                         run_ok, run_detail = False, f"connected plan wrong: {c_detail}"
-                    else:
+                    elif any(main._is_write_tool(s.tool) for s in conn_steps):
                         run_ok, run_detail = _probe_write_gates(job, conn_steps)
+                    else:
+                        # Read job needing a connection (Supabase): with no
+                        # token saved, the run must fail with
+                        # 'Connect Supabase first'.
+                        run_ok, run_detail = _probe_no_token(
+                            job, conn_steps, "Connect Supabase first"
+                        )
             else:
                 plan_verdict, plan_detail = _score_plan(job, steps)
                 if steps:
-                    step_results = _run_steps(steps, approved_steps=[])
+                    step_results = _run_steps(
+                        steps, approved_steps=[], supabase=job.get("supabase")
+                    )
                     run_ok, run_detail = _check_expect(job, step_results)
             # Some jobs also require the plan note to say the right thing
             # (e.g. "Supabase" for a missing data tool, "chat" for an

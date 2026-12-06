@@ -83,6 +83,18 @@ def _args_match(task, step):
             and (got.get("repo") or "").strip().lower() == want["repo"].lower()
             and _norm_text(got.get("title")) == _norm_text(want["title"])
         )
+    if tool == "supabase_read_table":
+        ok = (got.get("table") or "").strip().lower() == want["table"].lower()
+        if "limit" in want:
+            try:
+                ok = ok and int(got.get("limit", 20)) == int(want["limit"])
+            except (TypeError, ValueError):
+                ok = False
+        if "project_ref" in want:
+            ok = ok and (got.get("project_ref") or "").strip().lower() == want[
+                "project_ref"
+            ].lower()
+        return ok
     return False
 
 
@@ -151,9 +163,13 @@ def run(planner, label):
     failures = []
     for task in EVAL_TASKS:
         by_tool.setdefault(task.get("tool") or task.get("kind") or "multi", {"exact": 0, "n": 0})
+        # Most tasks run with GitHub connected (write plans are kept and
+        # scored). A task may name its own connections instead — Supabase
+        # read tasks run with Supabase connected, refusal tasks without it.
+        conns = set(task.get("connections", ["github"]))
         for style in STYLES:
             text = task["paraphrases"][style]
-            steps, note = planner(text)
+            steps, note = planner(text, conns)
             verdict, detail = _score(task, steps, note)
             totals[verdict] += 1
             by_style[style][verdict] += 1
@@ -186,8 +202,10 @@ def main_cli():
     # Test the full plan_instruction path (planner + registry + notes), with
     # GitHub connected so write plans are kept and scored. The unconnected
     # behaviour (empty plan + "not connected" note) is covered by the bench.
+    # Tasks that name their own connections (Supabase reads) override the
+    # default inside run().
     rule_rate = run(
-        lambda text: main.plan_instruction(text, connections={"github"}),
+        lambda text, conns: main.plan_instruction(text, connections=conns),
         "rule-based planner",
     )
 
@@ -198,7 +216,7 @@ def main_cli():
             # Eval measures planning, not connection state: pretend GitHub
             # is connected so write plans are not dropped by the registry.
             gem_rate = run(
-                lambda text: main.plan_instruction(text, connections={"github"}),
+                lambda text, conns: main.plan_instruction(text, connections=conns),
                 "Gemini planner",
             )
             print(f"\nGemini exact rate: {100 * gem_rate:.1f}%")

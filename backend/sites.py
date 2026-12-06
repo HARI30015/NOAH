@@ -40,15 +40,20 @@ SITES = {
         "keywords": ["supabase"],
         "method": "api",
         "needs": "supabase",
-        "tools": [],
-        "needs_connection_for": [],
-        "status": "needs_tool",
+        "tools": ["supabase_read_table"],
+        "needs_connection_for": ["supabase_read_table"],
+        "status": "ready",
         "connect_how": (
-            "Supabase dashboard -> Account -> Access Tokens -> Generate new token. "
-            "That token lists/creates projects; database access uses a DB password."
+            "Supabase dashboard -> your project -> Project Settings -> API: "
+            "copy the project ref (the 20-character part of the project URL) "
+            "and the anon public key (or the service_role key if you want to "
+            "bypass row-level security). Save both in NOAH's Connections."
         ),
-        "notes": "NOAH's own database runs on Supabase, but that is not the same "
-                 "as acting on YOUR Supabase account — that needs your token.",
+        "notes": "Reading a table needs your Supabase connection (project "
+                 "ref + API key). Listing projects or tables, storage, and "
+                 "database status are not built yet. NOAH's own database "
+                 "runs on Supabase, but that is not the same as acting on "
+                 "YOUR Supabase account — that needs your token.",
     },
     "notion": {
         "name": "Notion",
@@ -132,6 +137,7 @@ TOOL_SITE = {
     "browser_read": (None, None),
     "github_write_file": ("github", "github"),
     "github_create_issue": ("github", "github"),
+    "supabase_read_table": ("supabase", "supabase"),
 }
 
 

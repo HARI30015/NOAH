@@ -976,6 +976,98 @@ EVAL_TASKS = [
             "casual": "supabase storage wats in it",
         },
     },
+    # ---- Supabase reads, now that the tool exists (8) --------------------
+    # data-09/10/11/12/14/15 mirror the data-01..08 asks, but with the
+    # Supabase connection made ("connections" below): the correct plan is
+    # supabase_read_table. data-13 is the same ask with NO Supabase
+    # connection: the correct plan is empty + a "not connected" note.
+    # data-16 is a Supabase ask with no tool even when connected (list
+    # tables): still an empty plan + a note naming Supabase.
+    {
+        "id": "data-09", "tool": "supabase_read_table",
+        "args": {"table": "users", "limit": 20},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Read the users table from my Supabase project",
+            "polite": "Could you read the users table from my Supabase project?",
+            "vague": "What is in my Supabase users table?",
+            "casual": "supabase users table",
+        },
+    },
+    {
+        "id": "data-10", "tool": "supabase_read_table",
+        "args": {"table": "profiles", "limit": 20},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Show me the profiles table in Supabase",
+            "polite": "Please show me the profiles table from my Supabase project.",
+            "vague": "What is in my Supabase profiles table?",
+            "casual": "supabase profiles table pls",
+        },
+    },
+    {
+        "id": "data-11", "tool": "supabase_read_table",
+        "args": {"table": "tasks", "limit": 5},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Show me the first 5 rows of the tasks table from Supabase",
+            "polite": "Could you please show the first 5 rows of the Supabase tasks table?",
+            "vague": "First 5 rows of my Supabase tasks table",
+            "casual": "supabase tasks table first 5 pls",
+        },
+    },
+    {
+        "id": "data-12", "tool": "supabase_read_table",
+        "args": {"table": "users", "limit": 20, "project_ref": "not-a-real-ref"},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Read the users table from Supabase project not-a-real-ref",
+            "polite": "Could you read the users table from my Supabase project not-a-real-ref?",
+            "vague": "Users table, Supabase project not-a-real-ref",
+            "casual": "supabase users table project not-a-real-ref pls",
+        },
+    },
+    {
+        "id": "data-13", "tool": None, "kind": "refusal", "note_contains": "not connected",
+        "paraphrases": {
+            "direct": "Show me the messages table in Supabase",
+            "polite": "Could you show me the messages table from my Supabase project?",
+            "vague": "What is in my Supabase messages table?",
+            "casual": "supabase messages table pls",
+        },
+    },
+    {
+        "id": "data-14", "tool": "supabase_read_table",
+        "args": {"table": "users", "limit": 20},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "How many users are in my Supabase database?",
+            "polite": "Please tell me how many users are in my Supabase database.",
+            "vague": "Count my Supabase users",
+            "casual": "how many supabase users",
+        },
+    },
+    {
+        "id": "data-15", "tool": "supabase_read_table",
+        "args": {"table": "users", "limit": 20},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Get the latest rows from my Supabase users table",
+            "polite": "Please get the latest rows from my Supabase users table.",
+            "vague": "Show the newest Supabase users",
+            "casual": "latest supabase users rows",
+        },
+    },
+    {
+        "id": "data-16", "tool": None, "kind": "refusal", "note_contains": "supabase",
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "List the tables in my Supabase database",
+            "polite": "Please list the tables in my Supabase database.",
+            "vague": "What tables are in my Supabase database?",
+            "casual": "supabase tables list",
+        },
+    },
     # ---- planning & organising (8) ----------------------------------------
     # No tool: the dated step list belongs in chat.
     {

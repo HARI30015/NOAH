@@ -6,6 +6,8 @@ tasks table. Step 2b adds GitHub write: per-user GitHub tokens, stored
 encrypted (Fernet, key from NOAH_JWT_SECRET), plus github_write_file and
 github_create_issue — both always approval-gated and verified by reading
 back. A token is never returned by any endpoint and never logged.
+Supabase read (same pattern, read-only): per-user Supabase project ref
++ API key, stored the same way, plus supabase_read_table.
 
 Secrets live ONLY in environment variables, never in this file:
   GEMINI_API_KEY - your free Gemini key from Google AI Studio
@@ -20,6 +22,7 @@ Secrets live ONLY in environment variables, never in this file:
 """
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -239,6 +242,8 @@ def init_db():
         # Step 2b: one row per connected account (GitHub token, encrypted).
         # The token is stored ONLY as Fernet ciphertext; the key is derived
         # from NOAH_JWT_SECRET, so a database leak alone reveals no tokens.
+        # `extra` holds non-secret connection details as JSON (Supabase
+        # stores its project ref here; the token itself stays encrypted).
         connections_table = "user_connections" if USE_PG else "connections"
         conn.execute(
             f"""CREATE TABLE IF NOT EXISTS {connections_table} (
@@ -246,10 +251,23 @@ def init_db():
                    user_id INTEGER NOT NULL,
                    provider TEXT NOT NULL,
                    token_enc TEXT NOT NULL,
+                   extra TEXT,
                    created_at TEXT NOT NULL,
                    FOREIGN KEY (user_id) REFERENCES users (id),
                    UNIQUE (user_id, provider))"""
         )
+        # Tables created before the `extra` column existed gain it here.
+        # Postgres supports IF NOT EXISTS; SQLite errors when the column
+        # already exists, which is caught and ignored.
+        try:
+            if USE_PG:
+                conn.execute(
+                    f"ALTER TABLE {connections_table} ADD COLUMN IF NOT EXISTS extra TEXT"
+                )
+            else:
+                conn.execute(f"ALTER TABLE {connections_table} ADD COLUMN extra TEXT")
+        except Exception:
+            pass
 
 
 ensure_db()  # never crashes startup; retried on the first DB request
@@ -331,8 +349,12 @@ def _decrypt_token(token_enc):
         return None
 
 
-def _save_connection(user_id, provider, token):
+def _save_connection(user_id, provider, token, extra=None):
+    """Save (or replace) one connection. `extra` is non-secret detail
+    (e.g. {"project_ref": ...} for Supabase), stored as JSON; the token
+    itself is always Fernet-encrypted."""
     token_enc = _encrypt_token(token)
+    extra_json = json.dumps(extra) if extra else None
     with get_db() as conn:
         existing = conn.execute(
             f"SELECT id FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
@@ -340,27 +362,44 @@ def _save_connection(user_id, provider, token):
         ).fetchone()
         if existing:
             conn.execute(
-                f"UPDATE {CONNECTIONS_TABLE} SET token_enc = ?, created_at = ? WHERE id = ?",
-                (token_enc, now_iso(), existing["id"]),
+                f"UPDATE {CONNECTIONS_TABLE} SET token_enc = ?, extra = ?, created_at = ? WHERE id = ?",
+                (token_enc, extra_json, now_iso(), existing["id"]),
             )
         else:
             conn.execute(
-                f"INSERT INTO {CONNECTIONS_TABLE} (user_id, provider, token_enc, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (user_id, provider, token_enc, now_iso()),
+                f"INSERT INTO {CONNECTIONS_TABLE} (user_id, provider, token_enc, extra, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (user_id, provider, token_enc, extra_json, now_iso()),
             )
 
 
-def _get_connection_token(user_id, provider):
-    """Decrypted token for this user, or None when not connected."""
+def _get_connection(user_id, provider):
+    """One connection as {"token": ..., "extra": {...}}, or None.
+
+    The token is decrypted here only; callers pass it straight to the
+    tool that needs it and never log or return it.
+    """
     with get_db() as conn:
         row = conn.execute(
-            f"SELECT token_enc FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
+            f"SELECT token_enc, extra FROM {CONNECTIONS_TABLE} WHERE user_id = ? AND provider = ?",
             (user_id, provider),
         ).fetchone()
     if row is None:
         return None
-    return _decrypt_token(row["token_enc"])
+    token = _decrypt_token(row["token_enc"])
+    if token is None:
+        return None
+    try:
+        extra = json.loads(row["extra"]) if row.get("extra") else {}
+    except (ValueError, TypeError):
+        extra = {}
+    return {"token": token, "extra": extra if isinstance(extra, dict) else {}}
+
+
+def _get_connection_token(user_id, provider):
+    """Decrypted token for this user, or None when not connected."""
+    conn = _get_connection(user_id, provider)
+    return conn["token"] if conn else None
 
 
 def _list_connections(user_id):
@@ -408,6 +447,49 @@ def _validate_github_token(token):
     if not login:
         raise ValueError("That token did not work — check it and try again.")
     return login
+
+
+def _validate_supabase_token(project_ref, token):
+    """Check a Supabase API key against the project's REST root.
+
+    GET https://<ref>.supabase.co/rest/v1/ returns 200 for a valid key
+    and 401/403 for a bad one, without reading any table. Raises
+    ValueError when the key does not work (nothing is saved then).
+    The key is sent only to that project's Supabase host, never logged.
+    """
+    import urllib.error
+    import urllib.request
+
+    from tools import ToolError, _validate_supabase_ref
+
+    try:
+        ref = _validate_supabase_ref(project_ref)
+    except ToolError as e:
+        raise ValueError(str(e))
+    req = urllib.request.Request(
+        f"https://{ref}.supabase.co/rest/v1/",
+        headers={
+            "apikey": token,
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "User-Agent": "NOAH/2b",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+    except urllib.error.HTTPError:
+        raise ValueError("That token did not work — check it and try again.")
+    except (urllib.error.URLError, http.client.RemoteDisconnected, ConnectionError):
+        # *.supabase.co resolves through a wildcard, so a nonexistent ref
+        # gets an address and the far end just closes the connection
+        # (RemoteDisconnected) instead of failing DNS — still unreachable.
+        raise ValueError(
+            "Could not reach that Supabase project — check the project ref."
+        )
+    except Exception:  # noqa: BLE001 - network failure is also "did not work"
+        raise ValueError("Could not check the token with Supabase — try again.")
+    return ref
 
 
 # --- Request / response shapes ------------------------------------------------
@@ -518,10 +600,16 @@ class ConnectionRequest(BaseModel):
     token: str
 
 
+class SupabaseConnectionRequest(BaseModel):
+    project_ref: str
+    token: str
+
+
 class ConnectionResponse(BaseModel):
     provider: str
     created_at: str
     github_login: str | None = None
+    project_ref: str | None = None
     connected: bool = True
 
 
@@ -561,6 +649,47 @@ def disconnect_github(user=Depends(get_current_user)):
     _delete_connection(user["id"], "github")
     return ConnectionResponse(
         provider="github", created_at="", github_login=None, connected=False
+    )
+
+
+@app.post("/connections/supabase", response_model=ConnectionResponse)
+def connect_supabase(req: SupabaseConnectionRequest, user=Depends(get_current_user)):
+    """Save the user's own Supabase project ref + API key.
+
+    The key is checked against the project's REST root first and only
+    saved when Supabase accepts it. The project ref is stored in plain
+    text (it is part of the project URL, not a secret); the key is
+    stored only as Fernet ciphertext. No key value is ever returned.
+    """
+    project_ref = (req.project_ref or "").strip()
+    token = (req.token or "").strip()
+    if not project_ref or not token:
+        raise HTTPException(
+            status_code=400, detail="Give the Supabase project ref and API key first"
+        )
+    try:
+        ref = _validate_supabase_token(project_ref, token)
+    except ValueError as e:
+        msg = str(e)
+        if "does not look like" in msg or "Could not reach" in msg:
+            raise HTTPException(status_code=400, detail=msg)
+        raise HTTPException(status_code=401, detail=msg)
+    _save_connection(user["id"], "supabase", token, extra={"project_ref": ref})
+    created = _list_connections(user["id"])
+    created_at = next(
+        (c["created_at"] for c in created if c["provider"] == "supabase"), now_iso()
+    )
+    return ConnectionResponse(
+        provider="supabase", created_at=created_at, project_ref=ref, connected=True
+    )
+
+
+@app.delete("/connections/supabase", response_model=ConnectionResponse)
+def disconnect_supabase(user=Depends(get_current_user)):
+    """Forget the saved Supabase key + project ref. Idempotent."""
+    _delete_connection(user["id"], "supabase")
+    return ConnectionResponse(
+        provider="supabase", created_at="", project_ref=None, connected=False
     )
 
 
@@ -689,6 +818,12 @@ def _describe_step(tool, args):
         return (
             f"Create issue {args.get('title', '?')!r} in "
             f"{args.get('owner', '?')}/{args.get('repo', '?')} — WRITES to GitHub"
+        )
+    if tool == "supabase_read_table":
+        ref = args.get("project_ref") or "saved connection"
+        return (
+            f"Read up to {args.get('limit', 20)} rows from Supabase table "
+            f"{args.get('table', '?')} (project {ref})"
         )
     return f"{tool} {args}"
 
@@ -1013,6 +1148,64 @@ def _extract_quoted(text):
     return m.group(1).strip() if m else None
 
 
+# Words that can never be a Supabase table name: the site's own nouns
+# ("database", "project", "storage"), plurals with no table ("tables"),
+# GitHub words ("repos"), and the product name ("noah" is a project,
+# never a table). A table name must survive this list to be believed.
+_SUPABASE_NON_TABLES = {
+    "database", "project", "projects", "storage", "tables", "data", "db",
+    "status", "rows", "row", "count", "latest", "first", "all", "my",
+    "the", "a", "an", "supabase", "repos", "repositories", "repo",
+    "noah", "table", "readme", "guide", "doc", "docs", "account",
+    "dashboard", "api",
+}
+
+
+def _extract_supabase_table(norm):
+    """A Supabase table name in the text, or None.
+
+    "read the users table" / "table users" / "how many users" /
+    "supabase users" all name the table. "List the tables", "my Supabase
+    projects", "Supabase storage" and "database status" name no table,
+    so they return None and stay honest refusals.
+    """
+    for pattern in (
+        r"\b([a-z0-9_]+)\s+table\b",
+        r"\btable\s+([a-z0-9_]+)\b",
+        r"\bhow many\s+([a-z0-9_]+)\b",
+        r"\bsupabase\s+([a-z0-9_]+)\b",
+    ):
+        for m in re.finditer(pattern, norm):
+            name = m.group(1)
+            if name not in _SUPABASE_NON_TABLES:
+                return name
+    return None
+
+
+def _extract_supabase_ref(norm):
+    """A Supabase project ref named in the text, or None.
+
+    "project <ref>" / "ref <ref>". The ref is passed through as-is; the
+    tool rejects a malformed one cleanly at run time.
+    """
+    for pattern in (
+        r"\bproject\s+(?:ref\s+)?([a-z0-9][a-z0-9-]{1,63})\b",
+        r"\bref\s+([a-z0-9][a-z0-9-]{1,63})\b",
+    ):
+        m = re.search(pattern, norm)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _extract_limit(norm):
+    """A row limit in the text ("first 5 rows", "top 10", "limit 5")."""
+    m = re.search(r"\b(?:first|top|latest|limit)\s+(\d+)\b", norm)
+    if m:
+        return max(1, min(100, int(m.group(1))))
+    return 20
+
+
 def _extract_write_content(text, norm, path, repo):
     """The new file content: quoted text, or what follows add/saying/with,
     or the leftover words after the file/repo/intent words are removed."""
@@ -1169,6 +1362,25 @@ def _rule_plan(instruction):
                 description=_describe_step("github_read_file", args),
             )
         )
+    # 4.5. Read a table from the user's Supabase project. The project ref
+    # comes from the saved Supabase connection unless the user names one
+    # in the instruction; check_steps drops the step with a "not
+    # connected" note when there is no Supabase connection. Asks that
+    # name no table (list projects/tables, storage, status) plan nothing
+    # here and stay honest refusals via _supabase_note below.
+    if "supabase" in norm:
+        sb_table = _extract_supabase_table(norm)
+        if sb_table:
+            sb_args = {"table": sb_table, "limit": _extract_limit(norm)}
+            sb_ref = _extract_supabase_ref(norm)
+            if sb_ref:
+                sb_args["project_ref"] = sb_ref
+            steps.append(
+                TaskStep(
+                    tool="supabase_read_table", args=sb_args,
+                    description=_describe_step("supabase_read_table", sb_args),
+                )
+            )
     # 5. Read a web page like a browser ("read this article/page ... URL").
     if url and not multi_url and re.search(r"\bread\b", norm):
         args = {"url": url}
@@ -1286,6 +1498,29 @@ def _chat_answer_note(instruction):
     return ""
 
 
+def _supabase_note(instruction):
+    """A note for Supabase asks that are not table reads, else ''.
+
+    Listing projects or tables, storage, and database status have no
+    tool yet — the note says so and names the one Supabase job that
+    exists (reading a table). A table read returns '' here: it is
+    planned above, or dropped by check_steps with its own "not
+    connected" note when there is no Supabase connection.
+    """
+    norm = _norm_instruction(instruction)
+    if "supabase" not in norm:
+        return ""
+    if _extract_supabase_table(norm):
+        return ""
+    return (
+        "Supabase table reads are the only Supabase job built so far — say "
+        "which table to read, e.g. 'read the users table from my Supabase "
+        "project'. Listing projects or tables, storage, and database status "
+        "are not built yet. Reading a table needs your Supabase connection "
+        "in Connections first."
+    )
+
+
 def plan_instruction(instruction, connections=None):
     """Ask Gemini for a plan; fall back to rules when no key is set.
 
@@ -1305,6 +1540,8 @@ def plan_instruction(instruction, connections=None):
             notes = [unsupported]
         elif (nt := sites.needs_tool_note(instruction)):
             notes = [nt]
+        elif (sb := _supabase_note(instruction)):
+            notes = [sb]
         elif (chat := _chat_answer_note(instruction)):
             notes = [chat]
         elif not notes:
@@ -1346,8 +1583,13 @@ def _gemini_plan(instruction):
         "- If the instruction is a maths question, a request to plan or "
         "organise a day/week, or to draft a message, return an empty list — "
         "the answer belongs in chat, not in a tool.\n"
-        "- If it asks for data from Supabase, Notion, Todoist, Trello or "
-        "Google, return an empty list — those tools are not built yet.\n"
+        "- If it asks for data from Notion, Todoist, Trello or Google, "
+        "return an empty list — those tools are not built yet. Supabase "
+        "table reads use supabase_read_table (the table name is required; "
+        "include project_ref only when the user names one, otherwise leave "
+        "it out — it comes from the saved Supabase connection). Other "
+        "Supabase jobs (list projects or tables, storage, status) return "
+        "an empty list.\n"
         "- If the instruction needs anything else, or names a site NOAH cannot "
         "act on (Instagram, Facebook, WhatsApp, or any site needing a password "
         "login), return an empty list. Do not invent tools.\n\n"
@@ -1408,6 +1650,17 @@ def _verify_step(step, ran, result, error, github_token=None):
                 f"({len(result.get('text', ''))} chars).{(' ' + note) if note else ''}",
             )
         return "unclear", "The page came back empty."
+    if step.tool == "supabase_read_table":
+        if not isinstance(result, dict) or "rows" not in result:
+            return "unclear", "Unexpected result shape."
+        count = result.get("count", len(result.get("rows", [])))
+        if count:
+            return (
+                "done",
+                f"Read {count} row(s) from Supabase table {result.get('table', '?')}."
+                + (" (truncated to fit)" if result.get("truncated") else ""),
+            )
+        return "unclear", f"Supabase table {result.get('table', '?')} came back with no rows."
     if step.tool == "github_write_file":
         if not isinstance(result, dict) or not result.get("commit_sha"):
             return "failed", "GitHub did not return a commit for the write."
@@ -1504,6 +1757,15 @@ def tasks_run(req: RunRequest, user=Depends(get_current_user)):
     # The user's own GitHub token, decrypted once per run. It is passed to
     # write tools only, never stored in the plan or the saved task record.
     github_token = _get_connection_token(user["id"], "github")
+    # The user's own Supabase connection (API key + project ref), passed
+    # to the Supabase read tool only, never stored or logged.
+    supabase_conn = _get_connection(user["id"], "supabase")
+    supabase = None
+    if supabase_conn:
+        supabase = {
+            "token": supabase_conn["token"],
+            "project_ref": (supabase_conn["extra"] or {}).get("project_ref"),
+        }
     step_results, verdicts = [], []
     for i, step in enumerate(req.plan):
         approved = req.approved or i in (req.approved_steps or [])
@@ -1519,7 +1781,9 @@ def tasks_run(req: RunRequest, user=Depends(get_current_user)):
             verdict, reason, result, error, ran = "refused", refused_reason, None, None, False
         else:
             try:
-                result, error, ran = run_tool(step.tool, step.args, token=github_token), None, True
+                result, error, ran = run_tool(
+                    step.tool, step.args, token=github_token, supabase=supabase
+                ), None, True
             except ToolError as e:
                 result, error, ran = None, str(e), True
             except Exception as e:  # noqa: BLE001 - one bad step must not kill the run

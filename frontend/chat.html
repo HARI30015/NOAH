@@ -52,6 +52,16 @@
     <p><small id="connStatus">Not checked yet.</small></p>
   </div>
 
+  <div id="supaBox">
+    <h2>Supabase — read your tables</h2>
+    <p><small>Connect a Supabase project so NOAH can read rows from its tables. In Supabase → your project → Settings → API, copy the project ref (the part before .supabase.co in the Project URL) and an API key. An anon key only returns rows your row-level security allows; a service_role key bypasses it — your choice. Paste both here once — NOAH stores the key encrypted and never shows it again.</small></p>
+    <input id="supaRef" placeholder="Project ref (e.g. abcdefghijklmnopqrst)">
+    <input id="supaKey" type="password" placeholder="Supabase API key">
+    <button onclick="saveSupabase()">Save Supabase</button>
+    <button onclick="disconnectSupabase()">Disconnect</button>
+    <p><small id="supaStatus">Not checked yet.</small></p>
+  </div>
+
   <div id="taskBox">
     <h2>Tasks — Step 2b</h2>
     <p><small>NOAH plans first, then runs steps. Read-only steps (GitHub public repos/files, fetch a public page) run right away. Write steps (update a file, create an issue) need GitHub connected and your approval, and NOAH reads the result back to check it.</small></p>
@@ -116,6 +126,11 @@
     el.textContent = gh
       ? "GitHub connected since " + gh.created_at + ". Write steps will ask your approval first."
       : "GitHub not connected — write steps (update a file, create an issue) will ask you to connect first.";
+    const supaEl = document.getElementById("supaStatus");
+    const supa = list.find(c => c.provider === "supabase");
+    if (supaEl) supaEl.textContent = supa
+      ? "Supabase connected since " + supa.created_at + ". Table reads will work now."
+      : "Supabase not connected — table reads will ask you to connect first.";
   }
 
   async function saveGithub() {
@@ -142,6 +157,33 @@
     });
     if (!res.ok) { el.textContent = "Error disconnecting."; return; }
     el.textContent = "GitHub disconnected. Write steps will ask you to connect first.";
+  }
+
+  // --- Supabase connection: the user's own project ref + API key, stored encrypted. ---
+  async function saveSupabase() {
+    const ref = document.getElementById("supaRef").value.trim();
+    const key = document.getElementById("supaKey").value.trim();
+    const el = document.getElementById("supaStatus");
+    if (!ref || !key) { el.textContent = "Paste the project ref and API key first."; return; }
+    el.textContent = "Checking with Supabase...";
+    const res = await fetch(API + "/connections/supabase", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+      body: JSON.stringify({project_ref: ref, token: key}),
+    });
+    const data = await res.json();
+    if (!res.ok) { el.textContent = "Error: " + (data.detail || "could not save"); return; }
+    document.getElementById("supaKey").value = "";
+    el.textContent = "Supabase connected (" + (data.project_ref || ref) + "). Table reads will work now.";
+  }
+
+  async function disconnectSupabase() {
+    const el = document.getElementById("supaStatus");
+    const res = await fetch(API + "/connections/supabase", {
+      method: "DELETE", headers: {Authorization: "Bearer " + token},
+    });
+    if (!res.ok) { el.textContent = "Error disconnecting."; return; }
+    el.textContent = "Supabase disconnected. Table reads will ask you to connect first.";
   }
 
   async function send() {
