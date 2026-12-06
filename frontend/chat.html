@@ -64,8 +64,11 @@
 </div>
 
 <script>
-  // API base: same server when served from the backend, else localhost:8000.
-  const API = location.port === "8000" ? "" : "http://localhost:8000";
+  // API base: same server always — the backend serves this page itself,
+  // so relative URLs work locally and on Render. (The old code pointed at
+  // http://localhost:8000 on any non-8000 port, which broke login on the
+  // live site: the browser blocks http calls from an https page.)
+  const API = "";
   let token = localStorage.getItem("noah_token") || "";
 
   function show(el, text) { document.getElementById(el).textContent = text || ""; }
