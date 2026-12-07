@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#050506" />
   <meta name="description" content="NOAH — an AI assistant that turns intent into verified work." />
   <title>NOAH — Intelligence in motion</title>
+  <link rel="icon" type="image/svg+xml" href="/noah-logo.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Playfair+Display:ital,wght@1,500&display=swap" rel="stylesheet" />
@@ -34,7 +35,8 @@
     .cursor-ring.hot { width: 56px; height: 56px; background: rgba(255,255,255,.12); }
     .shell { position: fixed; inset: 0; z-index: 10; padding: 0 5vw 32px; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
     .topbar { height: 78px; border-bottom: 0; background: transparent; display:flex; align-items:center; justify-content:space-between; pointer-events:auto; }
-    .wordmark { color: var(--ink); text-decoration:none; font-size: 13px; letter-spacing: .42em; font-weight: 700; text-transform: uppercase; }
+    .wordmark { color: var(--ink); text-decoration:none; font-size: 13px; letter-spacing: .42em; font-weight: 700; text-transform: uppercase; display: flex; align-items: center; }
+    .wordmark img { height: 30px; width: 30px; border-radius: 8px; margin-right: 10px; }
     .nav { display:flex; align-items:center; gap: 27px; }
     .nav a { color: var(--muted); text-decoration:none; text-transform:uppercase; font: 10px 'DM Mono', monospace; letter-spacing:.16em; transition:color .25s; background: transparent; }
     .nav a:hover, .nav a.active { color:var(--ink); }
@@ -86,7 +88,7 @@
 
   <main class="shell">
     <header class="topbar">
-      <a class="wordmark" href="#top">NOAH</a>
+      <a class="wordmark" href="#top"><img src="/noah-logo.svg" alt="NOAH logo">NOAH</a>
       <nav class="nav" aria-label="Primary navigation">
         <a href="#capabilities">Capabilities</a><a href="#method">Method</a><a href="#about">About</a><a href="/chat.html">Login</a>
       </nav>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#37F2E4"/>
+      <stop offset=".55" stop-color="#7B7FF5"/>
+      <stop offset="1" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0B0E2A"/>
+  <!-- diagonal beam of the N -->
+  <path d="M196 108 L340 292 L304 330 L160 146 Z" fill="url(#d)" opacity=".92"/>
+  <!-- wave cresting through the middle -->
+  <path d="M148 312 Q256 216 364 312" fill="none" stroke="#37F2E4" stroke-width="26" stroke-linecap="round" opacity=".95"/>
+  <!-- pillars -->
+  <rect x="118" y="96" width="72" height="320" rx="36" fill="url(#g)"/>
+  <rect x="322" y="96" width="72" height="320" rx="36" fill="url(#g)"/>
+</svg>
