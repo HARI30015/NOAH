@@ -94,8 +94,26 @@ _rate_hits = defaultdict(deque)
 def _client_ip(request):
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        # Last hop is appended by Render's proxy; earlier hops can be
+        # spoofed by the client, so never trust the first one.
+        return forwarded.split(",")[-1].strip()
     return request.client.host if request.client else "unknown"
+
+
+def _check_limit(key, limit, window):
+    """Sliding-window check; raises 429 when the limit is already hit."""
+    if os.environ.get("NOAH_DISABLE_RATE_LIMIT") == "1":
+        return
+    now = time.monotonic()
+    hits = _rate_hits[key]
+    while hits and hits[0] <= now - window:
+        hits.popleft()
+    if len(hits) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please wait a bit and try again.",
+        )
+    hits.append(now)
 
 
 @app.middleware("http")
@@ -622,6 +640,8 @@ def health():
 @app.post("/auth/signup", response_model=AuthResponse)
 def signup(req: AuthRequest):
     email = req.email.strip().lower()
+    # Per-email limit too: rotating IPs cannot dodge this one.
+    _check_limit(("signup-email", email), 3, 3600)
     if "@" not in email or len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Give a valid email and a password of 6+ characters")
     salt, password_hash = hash_password(req.password)
@@ -648,6 +668,8 @@ def signup(req: AuthRequest):
 @app.post("/auth/login", response_model=AuthResponse)
 def login(req: AuthRequest):
     email = req.email.strip().lower()
+    # Per-email limit: brute-forcing one account stops even from many IPs.
+    _check_limit(("login-email", email), 10, 600)
     with get_db() as conn:
         row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
     if row is None or not check_password(req.password, row["salt"], row["password_hash"]):
