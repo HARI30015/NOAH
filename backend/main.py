@@ -30,12 +30,15 @@ import re
 import secrets
 import socket
 import sqlite3
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import jwt
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -69,6 +72,62 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- Rate limiting (Phase 1 audit fix, 2026-12-09) ---------------------------
+# NOAH is public: without limits anyone can sign up and burn the Gemini
+# quota, or hammer login. Simple in-memory sliding window, no new
+# dependency. Limits are generous for a real user, tight for abuse.
+# Keyed by client IP (first X-Forwarded-For hop behind Render's proxy);
+# chat/tasks key by the caller's token when present so one account cannot
+# dodge the limit by changing IP. Set NOAH_DISABLE_RATE_LIMIT=1 for tests.
+_RATE_LIMITS = [
+    # (method, path prefix, max requests, window seconds, key by token?)
+    ("POST", "/auth/signup", 5, 3600, False),
+    ("POST", "/auth/login", 10, 600, False),
+    ("POST", "/chat", 30, 60, True),
+    ("POST", "/tasks/", 30, 60, True),
+    ("POST", "/connections/", 10, 3600, True),
+]
+_rate_hits = defaultdict(deque)
+
+
+def _client_ip(request):
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    if os.environ.get("NOAH_DISABLE_RATE_LIMIT") == "1":
+        return await call_next(request)
+    for method, prefix, limit, window, by_token in _RATE_LIMITS:
+        if request.method != method or not request.url.path.startswith(prefix):
+            continue
+        if by_token and request.headers.get("authorization"):
+            who = "tok:" + hashlib.sha256(
+                request.headers["authorization"].encode()
+            ).hexdigest()[:16]
+        else:
+            who = "ip:" + _client_ip(request)
+        key = (prefix, who)
+        now = time.monotonic()
+        hits = _rate_hits[key]
+        while hits and hits[0] <= now - window:
+            hits.popleft()
+        if len(hits) >= limit:
+            retry = max(1, int(window - (now - hits[0])) + 1)
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "Too many requests. Please wait a bit and try again."
+                },
+                headers={"Retry-After": str(retry)},
+            )
+        hits.append(now)
+        break
+    return await call_next(request)
 
 
 # --- Database ---------------------------------------------------------------
