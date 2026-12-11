@@ -276,3 +276,140 @@ names one in the instruction.
 - Live end-to-end read (real key + real project + rows back) is still
   untested by design: it needs the user's own Supabase token, connected
   by him on the site.
+
+## Round 5 — daily training run, full re-run after Round 4 (2026-12-08)
+
+Daily scheduled run (`noah-daily-training`), rule planner only, throwaway
+SQLite DB, no push, no Render, no live Supabase touched.
+
+**Scores**
+- Eval suite: **552/552 = 100.0%** (138 tasks x 4 styles; all genres
+  exact, 0 failed).
+- Benchmark: **135/135 = 100.0%** (45 jobs x 3 phrasings; plan 135 exact,
+  0 tool-ok-args-wrong, 0 wrong/no plan).
+
+**What changed**
+- Nothing. No planner or tool fixes were needed; both suites were green
+  on the first run, so no code changed in this round.
+
+**What this closes**
+- Round 4's bench never finished (approval timed out mid-run), leaving
+  its doc-b1/doc-b2 and fix-b1 live-fetch empties as unconfirmed
+  environmental blips. This full re-run passes all of them, so those
+  were environmental (shared-egress GitHub rate limit / cold site at
+  that moment), not regressions — the code for those tools is unchanged
+  since Round 3.
+- The data-b5 timeout fix from Round 4 (TimeoutError -> clean "Could
+  not reach Supabase project" error) also passes in this full run.
+
+**What NOAH still cannot do (unchanged from Round 4)**
+- No Supabase writes, no SQL, no listing projects/tables, no storage,
+  no database status, no auth management — reads of one named table
+  only.
+- Live end-to-end Supabase read (real key + real project + rows back)
+  still untested by design: it needs the user's own Supabase token,
+  connected by him on the site.
+- Real GitHub write with his token still untested.
+
+## Round 6 — daily training run (2026-12-09)
+
+Daily scheduled run (`noah-daily-training`), rule planner only, throwaway
+SQLite DB in /tmp, `DATABASE_URL` unset for both suites, no push, no
+Render, no live Supabase touched.
+
+**Scores**
+- Eval suite: **552/552 = 100.0%** (138 tasks x 4 styles; 0 failed).
+- Benchmark: **135/135 = 100.0%** (45 jobs x 3 phrasings; plan 135 exact,
+  0 tool-ok-args-wrong, 0 wrong/no plan).
+
+**What changed**
+- Nothing. Both suites were green on the first run; no failures found,
+  so no planner or tool fixes were needed and no code changed.
+
+## Round 7 — daily training run (2026-12-10)
+
+Daily scheduled run (`noah-daily-training`), rule planner only, throwaway
+SQLite DBs in /tmp, `DATABASE_URL` unset for both suites, no push, no
+Render, no live Supabase touched.
+
+**Scores**
+- Eval suite: **552/552 = 100.0%** (138 tasks x 4 styles; 0 failed).
+- Benchmark, first run: plan **135/135 exact**, but PASS **130/135 =
+  96.3%** — read-01 (all 3 phrasings) and two-01 #1/#2 planned exactly
+  yet returned "no file content came back" reading the NOAH README.
+- Benchmark, full re-run: **135/135 = 100.0%** (45 jobs x 3 phrasings;
+  plan 135 exact, 0 tool-ok-args-wrong, 0 wrong/no plan).
+
+**What changed**
+- Nothing. No planner or tool code changed. Between the two bench runs
+  a direct `github_read_file('HARI30015', 'NOAH', 'README.md', 'main')`
+  call returned the exact expected content (`# NOAH\nAI assistant\n`),
+  and the full re-run passed all 135, so the 5 first-run empties were a
+  transient live GitHub fetch failure (same environmental pattern as
+  Round 4's doc/fix empties, closed by Round 5's re-run), not a
+  regression. Note: the bench checker reports "no file content came
+  back" before surfacing the underlying step error, so the exact HTTP
+  cause of a transient empty is not captured in bench output.
+
+**What NOAH still cannot do (unchanged)**
+- No Supabase writes, no SQL, no listing projects/tables, no storage,
+  no database status, no auth management — reads of one named table
+  only.
+- Live end-to-end Supabase read (real key + real project + rows back)
+  and real GitHub write with his token still untested by design: both
+  need his own credentials, connected by him on the site.
+
+## Round 8 — daily training run (2026-12-11)
+
+Daily scheduled run (`noah-daily-training`), rule planner only, throwaway
+SQLite DBs in /tmp, `DATABASE_URL` unset for both suites, no push, no
+Render, no live Supabase touched.
+
+**Scores**
+- Eval suite: **552/552 = 100.0%** (138 tasks x 4 styles; 0 failed),
+  both before and after the fix below.
+- Benchmark, first run: plan **135/135 exact**, but PASS **75/135 =
+  55.6%** — every GitHub list/read case failed on unauthenticated
+  GitHub 403 rate limits, and every `noahapp.onrender.com` fetch case
+  failed with no title back.
+- Benchmark, after the fix: **126/135 = 93.3%** (plan 135 exact,
+  0 tool-ok-args-wrong, 0 wrong/no plan). All GitHub cases pass; the
+  only failures left are the 9 NOAH-site fetch cases (fetch-02, res-b1,
+  fix-b1, all 3 phrasings each).
+
+**What changed (local only, NOT pushed)**
+- `backend/tools.py`: unauthenticated GitHub reads now retry a 403
+  twice with a short pause (1s, then 2s) before giving up —
+  `_get_json` (list repos) and `github_read_file_content` when no
+  token is in play. With a token, a 403 still fails at once (it is a
+  permission answer, not a rate limit). Evidence it is the real
+  cause: right after the first bench run, the same list-repos call
+  failed 403 once and then succeeded 8 of the next 10 tries — the
+  per-IP unauthenticated limit here is transient, and one attempt
+  was giving up too early. Clean failures preserved: nonexistent
+  user and nonexistent repo still return clean 404 errors.
+- This fix is a local trial only. It is not on GitHub or Render;
+  pushing it needs the user's approval, as with earlier rounds.
+
+**What is still failing, and why it is not a code fix**
+- Fetching `https://noahapp.onrender.com` from this VM drops every
+  time: `IncompleteRead(0 bytes read)`, 0 successes in 20+ direct
+  tries across header variants, while example.com fetches fine in
+  the same bench run. The site itself is up — a browser text fetch
+  the same morning returned the live page with the exact expected
+  title "NOAH — Intelligence in motion". So the 9 remaining bench
+  failures are this VM's egress path to onrender.com (same flaky
+  egress seen 2026-12-10), not the planner, not `web_fetch`, and
+  not the NOAH site. No honest tool change fixes a dropped
+  connection; the bench expectations were left unchanged.
+
+**What NOAH still cannot do (unchanged)**
+- No Supabase writes, no SQL, no listing projects/tables, no storage,
+  no database status, no auth management — reads of one named table
+  only.
+- Live end-to-end Supabase read (real key + real project + rows back)
+  and real GitHub write with his token still untested by design: both
+  need his own credentials, connected by him on the site.
+- Unauthenticated GitHub reads can still hit the 403 rate limit if
+  all three attempts land on limited IPs; the retry makes it rarer,
+  not impossible.

@@ -17,6 +17,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -99,23 +100,31 @@ class ToolError(Exception):
 
 
 def _get_json(url):
-    req = urllib.request.Request(
-        url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise ToolError(f"Not found (404): {url}")
-        if e.code == 403:
-            raise ToolError("GitHub rate limit reached (403). Try again later.")
-        raise ToolError(f"GitHub returned HTTP {e.code}")
-    except urllib.error.URLError as e:
-        raise ToolError(f"Network error: {e.reason}")
-    except TimeoutError:
-        raise ToolError("Timed out after 20 seconds")
+    # Unauthenticated GitHub reads are rate-limited per IP (403), and that
+    # limit is often transient — seen 2026-12-11: the same list-repos call
+    # failed 403, then succeeded 8 of the next 10 tries. Retry a 403 twice
+    # with a short pause before giving up; every other error fails at once.
+    for attempt in range(3):
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ToolError(f"Not found (404): {url}")
+            if e.code == 403:
+                if attempt < 2:
+                    time.sleep(1 + attempt)
+                    continue
+                raise ToolError("GitHub rate limit reached (403). Try again later.")
+            raise ToolError(f"GitHub returned HTTP {e.code}")
+        except urllib.error.URLError as e:
+            raise ToolError(f"Network error: {e.reason}")
+        except TimeoutError:
+            raise ToolError("Timed out after 20 seconds")
 
 
 def _get_text(url, accept):
@@ -355,20 +364,29 @@ def github_read_file_content(owner, repo, path, ref="main", token=None):
     headers = {"Accept": "application/vnd.github.raw", "User-Agent": USER_AGENT}
     if token:
         headers["Authorization"] = f"Bearer {token.strip()}"
-    req = urllib.request.Request(_gh_contents_url(owner, repo, path, ref or "main"), headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return resp.read(MAX_BODY).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise ToolError(f"File not found on GitHub (404): {owner}/{repo}/{path}")
-        if e.code == 401:
-            raise ToolError("GitHub rejected the saved token (401). Reconnect GitHub.")
-        raise ToolError(f"GitHub returned HTTP {e.code} reading {path}")
-    except urllib.error.URLError as e:
-        raise ToolError(f"Network error: {e.reason}")
-    except TimeoutError:
-        raise ToolError("Timed out after 20 seconds")
+    # Same transient unauthenticated 403 as _get_json: retry twice when no
+    # token is in play. With a token, a 403 is a permission answer — fail
+    # at once instead of repeating it.
+    for attempt in range(3):
+        req = urllib.request.Request(
+            _gh_contents_url(owner, repo, path, ref or "main"), headers=headers
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return resp.read(MAX_BODY).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ToolError(f"File not found on GitHub (404): {owner}/{repo}/{path}")
+            if e.code == 401:
+                raise ToolError("GitHub rejected the saved token (401). Reconnect GitHub.")
+            if e.code == 403 and not token and attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            raise ToolError(f"GitHub returned HTTP {e.code} reading {path}")
+        except urllib.error.URLError as e:
+            raise ToolError(f"Network error: {e.reason}")
+        except TimeoutError:
+            raise ToolError("Timed out after 20 seconds")
 
 
 def github_write_file(owner, repo, path, content, message, branch="main", token=None):
