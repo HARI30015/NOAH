@@ -815,8 +815,12 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
     history = "\n".join(f"{r['role']}: {r['content']}" for r in reversed(rows))
     try:
         reply, model = ask_gemini(f"Conversation so far:\n{history}\n\nAnswer the last user message.")
-    except Exception as e:  # noqa: BLE001 - show the real error, don't crash
-        reply = f"Gemini call failed: {e}. Check the key and try again."
+    except Exception:  # noqa: BLE001 - honest message, no raw provider error
+        logging.exception("Gemini chat call failed")
+        reply = (
+            "I could not reach my AI model just now. This is usually the "
+            "model key or a temporary outage — please try again in a bit."
+        )
         model = GEMINI_MODEL
     save_message(user["id"], "assistant", reply)
     return ChatResponse(reply=reply, model=model)
@@ -1679,9 +1683,9 @@ def _gemini_plan(instruction):
     try:
         reply, _model = ask_gemini(prompt)
     except Exception as e:  # noqa: BLE001 - planner must not crash the request
-        steps, notes = _rule_plan(instruction)
-        notes.append(f"Gemini planner failed ({e}); used the rule planner instead.")
-        return steps, " ".join(notes)
+        steps, note = _rule_plan(instruction)
+        extra = "Gemini planner unavailable; used the rule planner instead."
+        return steps, " ".join(n for n in (note, extra) if n)
     reply = reply.strip()
     if reply.startswith("```"):
         reply = re.sub(r"^```[a-zA-Z]*\n?", "", reply)
@@ -1689,9 +1693,9 @@ def _gemini_plan(instruction):
     try:
         raw = json.loads(reply)
     except json.JSONDecodeError:
-        steps, notes = _rule_plan(instruction)
-        notes.append("Gemini did not return a JSON plan; used the rule planner instead.")
-        return steps, " ".join(notes)
+        steps, note = _rule_plan(instruction)
+        extra = "Gemini did not return a JSON plan; used the rule planner instead."
+        return steps, " ".join(n for n in (note, extra) if n)
     steps, notes = _validate_steps(raw)
     return steps, " ".join(notes)
 
