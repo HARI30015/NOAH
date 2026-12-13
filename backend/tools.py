@@ -31,6 +31,7 @@ TOOLS = {
         "description": "List a GitHub user's public repositories.",
         "args": {"username": "GitHub username, e.g. HARI30015"},
         "read_only": True,
+        "permission": "READ",
     },
     "github_read_file": {
         "description": "Read one file from a public GitHub repository.",
@@ -41,11 +42,13 @@ TOOLS = {
             "ref": "branch or tag, default main",
         },
         "read_only": True,
+        "permission": "READ",
     },
     "web_fetch": {
         "description": "Fetch a public web page; returns its title and text.",
         "args": {"url": "public http(s) URL"},
         "read_only": True,
+        "permission": "READ",
     },
     "browser_read": {
         "description": (
@@ -55,6 +58,7 @@ TOOLS = {
         ),
         "args": {"url": "public http(s) URL"},
         "read_only": True,
+        "permission": "READ",
     },
     "supabase_read_table": {
         "description": (
@@ -67,6 +71,7 @@ TOOLS = {
             "limit": "max rows, default 20",
         },
         "read_only": True,
+        "permission": "READ",
     },
     "github_write_file": {
         "description": "Create or update a file in a GitHub repo (needs the user's connected GitHub token, and approval).",
@@ -79,6 +84,7 @@ TOOLS = {
             "branch": "branch, default main",
         },
         "read_only": False,
+        "permission": "WRITE",
         "needs_approval": True,
     },
     "github_create_issue": {
@@ -90,6 +96,7 @@ TOOLS = {
             "body": "issue body, optional",
         },
         "read_only": False,
+        "permission": "WRITE",
         "needs_approval": True,
     },
 }

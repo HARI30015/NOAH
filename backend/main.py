@@ -40,7 +40,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from tools import TOOLS, ToolError, run_tool
 import sites  # Step 2c site registry (data, no imports from main)
@@ -842,7 +842,19 @@ class TaskStep(BaseModel):
     tool: str
     args: dict = {}
     needs_approval: bool = False
+    # Permission class (master prompt Phase 2): READ runs automatically;
+    # WRITE / DELETE / EXTERNAL / HIGH-IMPACT need approval. Always derived
+    # from the tool itself, never trusted from the planner or the client.
+    permission: str = "READ"
     description: str = ""
+
+    @model_validator(mode="after")
+    def _derive_permission(self):
+        info = TOOLS.get(self.tool, {})
+        self.permission = info.get("permission", "WRITE")
+        if self.permission != "READ":
+            self.needs_approval = True
+        return self
 
 
 class PlanRequest(BaseModel):
@@ -867,6 +879,7 @@ class StepResult(BaseModel):
     tool: str
     args: dict
     needs_approval: bool
+    permission: str = "READ"
     ran: bool
     result: object = None
     verdict: str  # done / failed / unclear / refused
@@ -1883,6 +1896,7 @@ def tasks_run(req: RunRequest, user=Depends(get_current_user)):
                 tool=step.tool,
                 args=step.args,
                 needs_approval=step.needs_approval,
+                permission=step.permission,
                 ran=ran,
                 result=result if ran and error is None else None,
                 verdict=verdict,
@@ -1909,6 +1923,54 @@ def tasks_run(req: RunRequest, user=Depends(get_current_user)):
         status,
     )
     return RunResponse(task_id=task_id, status=status, steps=step_results, summary=summary)
+
+
+@app.get("/tasks/history")
+def tasks_history(user=Depends(get_current_user)):
+    """The user's own execution log: past tasks, newest first (max 50).
+
+    Only this user's rows, ever. Step results are summarised to verdicts
+    so the log stays small; full results stay in the database record.
+    """
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT id, instruction, plan, results, status, created_at "
+            f"FROM {TASKS_TABLE} WHERE user_id = ? ORDER BY id DESC LIMIT 50",
+            (user["id"],),
+        ).fetchall()
+    history = []
+    for row in rows:
+        try:
+            plan = json.loads(row["plan"] or "[]")
+        except (TypeError, ValueError):
+            plan = []
+        try:
+            results = json.loads(row["results"] or "[]")
+        except (TypeError, ValueError):
+            results = []
+        history.append(
+            {
+                "task_id": row["id"],
+                "instruction": row["instruction"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "steps": [
+                    {
+                        "tool": s.get("tool"),
+                        "permission": s.get("permission", "READ"),
+                        "description": s.get("description", ""),
+                    }
+                    for s in plan
+                    if isinstance(s, dict)
+                ],
+                "verdicts": [
+                    {"tool": r.get("tool"), "verdict": r.get("verdict")}
+                    for r in results
+                    if isinstance(r, dict)
+                ],
+            }
+        )
+    return history
 
 
 # --- Frontend: serve the simple Step 1 page at http://localhost:8000/ ---------
