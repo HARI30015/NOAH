@@ -71,6 +71,9 @@
     <button id="runBtn" onclick="runTask()" disabled>Run plan</button>
     <div id="planOut"></div>
     <div id="taskOut"></div>
+    <h3>Execution log</h3>
+    <p><small>Your past tasks, newest first — what NOAH ran, its permission class, and the verified result.</small></p>
+    <div id="logOut">Loading...</div>
   </div>
 </div>
 
@@ -115,6 +118,7 @@
     document.getElementById("chat").innerHTML = "";
     items.forEach(m => addMsg(m.role, m.content));
     refreshConnections();
+    refreshLog();
   }
 
   // --- Step 2b connections: the user's own GitHub token, stored encrypted. ---
@@ -232,9 +236,9 @@
     if (data.note) text += "Note: " + data.note + "\n\n";
     if (!data.steps.length) text += "No steps planned.";
     data.steps.forEach((s, i) => {
-      const isWrite = s.tool === "github_write_file" || s.tool === "github_create_issue";
-      text += (i + 1) + ". [" + s.tool + "] " + (s.description || "") +
-        (isWrite ? "  [WRITE — Needs your approval]" : (s.needs_approval ? "  (Needs your approval)" : "")) +
+      const perm = s.permission || "READ";
+      text += (i + 1) + ". [" + perm + "] [" + s.tool + "] " + (s.description || "") +
+        (perm !== "READ" ? "  [Needs your approval]" : "") +
         "\n   args: " + JSON.stringify(s.args) + "\n";
     });
     document.getElementById("planOut").textContent = text;
@@ -270,10 +274,23 @@
     if (!res.ok) { document.getElementById("taskOut").textContent = "Error: " + (data.detail || "run failed"); return; }
     let text = "Task #" + data.task_id + " — status: " + data.status + "\n" + data.summary + "\n\n";
     data.steps.forEach(s => {
-      text += (s.index + 1) + ". [" + s.tool + "] verdict: " + s.verdict + " — " + s.reason + "\n";
+      text += (s.index + 1) + ". [" + (s.permission || "READ") + "] [" + s.tool + "] verdict: " + s.verdict + " — " + s.reason + "\n";
       if (s.result !== null && s.result !== undefined) text += shortResult(s.result) + "\n";
     });
     document.getElementById("taskOut").textContent = text;
+    refreshLog();
+  }
+
+  async function refreshLog() {
+    const res = await fetch(API + "/tasks/history", {headers: {Authorization: "Bearer " + token}});
+    const out = document.getElementById("logOut");
+    if (!res.ok) { out.textContent = "Could not load the execution log."; return; }
+    const items = await res.json();
+    if (!items.length) { out.textContent = "No tasks yet. Make a plan above and run it."; return; }
+    out.textContent = items.map(h =>
+      "#" + h.task_id + " [" + h.status + "] " + (h.instruction || "(no instruction)") +
+      "\n   " + h.verdicts.map(v => v.tool + ": " + v.verdict).join(", ")
+    ).join("\n");
   }
 
   if (token) startChat();

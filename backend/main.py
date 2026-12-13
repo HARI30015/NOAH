@@ -1878,17 +1878,35 @@ def tasks_run(req: RunRequest, user=Depends(get_current_user)):
         if refused_reason is not None:
             verdict, reason, result, error, ran = "refused", refused_reason, None, None, False
         else:
-            try:
-                result, error, ran = run_tool(
-                    step.tool, step.args, token=github_token, supabase=supabase
-                ), None, True
-            except ToolError as e:
-                result, error, ran = None, str(e), True
-            except Exception as e:  # noqa: BLE001 - one bad step must not kill the run
-                result, error, ran = None, f"Unexpected error: {e}", True
+            result, error, ran, retried = None, None, True, False
+            for attempt in range(2):
+                try:
+                    result = run_tool(
+                        step.tool, step.args, token=github_token, supabase=supabase
+                    )
+                    error = None
+                    break
+                except ToolError as e:
+                    error = str(e)
+                except Exception as e:  # noqa: BLE001 - one bad step must not kill the run
+                    error = f"Unexpected error: {e}"
+                # Recovery (Phase 2): a READ step that failed on a transient
+                # network problem gets one safe retry. WRITE steps are never
+                # retried blindly - the first attempt may have succeeded.
+                transient = any(
+                    word in error.lower()
+                    for word in ("network error", "timed out", "connection dropped",
+                                 "http 502", "http 503")
+                )
+                if attempt == 0 and step.permission == "READ" and transient:
+                    retried = True
+                    continue
+                break
             verdict, reason = _verify_step(step, ran, result, error, github_token=github_token)
             if error is not None:
                 reason = error
+            elif retried:
+                reason = (reason + " (succeeded after one retry)").strip()
         verdicts.append(verdict)
         step_results.append(
             StepResult(
