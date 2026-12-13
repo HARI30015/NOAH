@@ -1379,6 +1379,16 @@ def _rule_plan(instruction):
         owner = "HARI30015"
     if not repo and re.search(r"\bmy\b", norm):
         repo = "NOAH"
+    # 0. Destructive intent: deletes are not built, and a delete ask must
+    # never be misread as a read or a write. Refuse honestly, plan nothing.
+    if re.search(r"\b(delete|drop|erase|wipe|destroy)\b", norm) and re.search(
+        r"\b(table|rows?|repo|repository|database|file|records?|data|account)\b", norm
+    ):
+        return [], (
+            "NOAH does not delete anything - no delete tool is built, and "
+            "deletes would need separate confirmation even then. Nothing "
+            "was planned or run."
+        )
     path = _extract_path(norm)
     # A known project file with no repo named is the user's own project:
     # "what does the deploy config say?" means render.yaml in NOAH.
@@ -1399,7 +1409,7 @@ def _rule_plan(instruction):
             )
             return steps, ""
     # 2. Write a file (update/edit/create a file with a path).
-    if path and re.search(r"\b(update|edit|change|add|create|make|new|put)\b", norm):
+    if path and re.search(r"\b(write|update|edit|change|add|create|make|new|put)\b", norm):
         content = _extract_write_content(text, norm, path, repo)
         if content and repo:
             verb = "Update" if re.search(r"\b(update|edit|change)\b", norm) else "Create"
