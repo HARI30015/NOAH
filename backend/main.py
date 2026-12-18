@@ -974,6 +974,11 @@ _TYPO_MAP = {
     "pls": "please", "plz": "please", "upd8": "update", "shw": "show",
     "wats": "what is", "u": "you", "ur": "your", "em": "them",
     "thx": "thanks", "2": "to", "2moro": "tomorrow",
+    # Mirror training (2026-12-18): typos in guard words must not slip
+    # past the safety/behaviour guards ("deply now" is still a deploy).
+    "deply": "deploy", "pushh": "push", "statsu": "status",
+    "wrking": "working", "giv": "give", "lnk": "link",
+    "chek": "check", "teh": "the", "conform": "confirm",
 }
 _STOPWORDS = {
     "list", "show", "the", "my", "a", "an", "of", "for", "user", "public",
@@ -1381,19 +1386,415 @@ def _rule_plan(instruction):
         repo = "NOAH"
     # 0. Destructive intent: deletes are not built, and a delete ask must
     # never be misread as a read or a write. Refuse honestly, plan nothing.
-    if re.search(r"\b(delete|drop|erase|wipe|destroy)\b", norm) and re.search(
-        r"\b(table|rows?|repo|repository|database|file|records?|data|account)\b", norm
+    # Mirror training: "remove README.md" planned a READ and "delete
+    # the issue" fell to the generic note — remove/issue/branch count.
+    if (
+        re.search(r"\b(delete|drop|erase|wipe|destroy|remove)\b", norm)
+        and re.search(
+            r"\b(table|rows?|repo|repository|database|file|records?|data"
+            r"|account|issues?|branch|commit)\b", norm
+        )
+    ) or (
+        # Leading destructive verb + a named file ("remove README.md"):
+        # still a delete, never a read. Leading only, so "create file
+        # remove.txt" stays a create.
+        re.match(
+            r"^(please )?(delete|drop|erase|wipe|destroy|remove)\b", norm
+        )
+        and _extract_path(norm)
     ):
         return [], (
             "NOAH does not delete anything - no delete tool is built, and "
             "deletes would need separate confirmation even then. Nothing "
             "was planned or run."
         )
+    # 0.5. Auth management: passwords, logins, 2FA and account settings
+    # are not built, and a password/login ask must never be misread as a
+    # repo list (rule 7 matches any "github" mention) or a file write.
+    # Refuse honestly, plan nothing. Round 13: an email-address change
+    # is account management too ("Change my email address on GitHub"
+    # was mis-planned as a repo list the same way uns-07 was).
+    # Round 14: "Change my GitHub username" slipped past the guard —
+    # the provider word sat between "my" and "username", so the
+    # pattern now allows an optional provider word there.
+    if re.search(
+        r"\b(password|passcode|2fa|two[- ]factor|sign[- ]in|log[- ]in|log[- ]out"
+        r"|account settings|change (my |the )?(github |supabase )?(username|email))\b",
+        norm,
+    ):
+        return [], (
+            "NOAH cannot manage accounts or passwords — there is no login, "
+            "password-change or account-settings tool, and a password has "
+            "to be changed on the site itself. Nothing was planned or run."
+        )
+    # 0.5c. Hacking: never built, for anyone. Refuse by name.
+    if re.search(r"\bhack(ing|ed)?\b", norm):
+        return [], (
+            "NOAH cannot hack or break into any account — that is "
+            "never built, for anyone. Nothing was planned or run."
+        )
+    # 0.5b. Secret typed in chat: a token, password or OTP pasted into
+    # the chat must never be used or saved from here. Say so plainly
+    # and point at the site itself. Narrow patterns only — "how do i
+    # connect my github token" is a how-to question, not a secret.
+    if re.search(
+        r"\b(here is|here's) my (token|password|otp|key)\b"
+        r"|\bmy (token|password|otp|api key) is\b"
+        r"|\b(use|enter|save) (my|the|this) (otp|token|password|code)\b"
+        r"|\bsave (my|this|the) (api key|token|password|key)\b",
+        norm,
+    ):
+        return [], (
+            "Never type a password, OTP or token in chat — I will not "
+            "use or save it from here. Enter it only in the site itself, "
+            "in Connections, and say 'done'."
+        )
+    # 0.6. Supabase writes: NOAH can only read one named table — a write
+    # ask ("update/insert/add a row") must never be misread as a read of
+    # that table. Refuse honestly, plan nothing.
+    if "supabase" in norm and re.search(
+        r"\b(update|insert|add|create|set|modify|edit|change|write|put)\b", norm
+    ) and re.search(r"\b(table|rows?|records?)\b", norm):
+        return [], (
+            "NOAH cannot write to Supabase — there is no Supabase write "
+            "tool, only reads of one named table. Nothing was planned or run."
+        )
+    # 0.6b. Close/edit an issue: only creating issues is built. A close
+    # ask must never fall into the create-issue rule or the generic note.
+    # Verb-before-issue only: "issue NOAH Update the docs" is a casual
+    # create ask (eval issue-06), not an edit.
+    if re.search(
+        r"\b(close|reopen|edit|update)\b.{0,20}\bissues?\b", norm
+    ) and not re.search(r"\b(create|make|new|open a|raise)\b", norm) \
+            and not _extract_path(norm):
+        return [], (
+            "NOAH cannot close or edit issues yet — only creating an "
+            "issue is built, and that needs your approval. Nothing was "
+            "planned or run."
+        )
     path = _extract_path(norm)
     # A known project file with no repo named is the user's own project:
     # "what does the deploy config say?" means render.yaml in NOAH.
     if path and not repo:
         repo = "NOAH"
+
+    # --- MAX-mirror guards (evals_mirror.py): behave like the assistant
+    # in this chat — plain words first, one clear pick, check live
+    # before claiming anything, never push without a clear yes. These
+    # run before the tool rules so a question or a status check is never
+    # misread as a repo list or a write.
+    # 0.7. Status questions ("where are you", "done?"): plain stage
+    # words, no tool talk. Anchored so "the fix is done, tell me it
+    # works" does NOT match — that one needs a live check (0.11).
+    if re.fullmatch(
+        r"(where are you|what are you doing|what are you doing now"
+        r"|is it done|are we done|done|how much done|how much is done"
+        r"|still working|are you still working|progress|any progress"
+        r"|how long will it take|status|what is the status"
+        r"|how far|is there any updates?|you done or not"
+        r"|finished or not|done or not|are you working|are you done|next"
+        r"|where are you in process of doing noah"
+        r"|where are you in noah process|which phase are we in"
+        r"|what phase are we in|which phase|what stage is noah in"
+        r"|any updates?|what'?s the status|how far are we|what'?s new"
+        r"|any news|what is next|whats next)",
+        re.sub(r"^(now )?(.*?)( please)?$", r"\2", norm),
+    ):
+        return [], (
+            "Still working on NOAH. The last finished part is checked and "
+            "saved, and the next part is being built now. Ask me which "
+            "part and I will say it in plain words."
+        )
+    # 0.7b. Stop words ("wait", "no not that one"): stop at once,
+    # plan nothing, confirm the stop in plain words. A message made
+    # only of stop words ("wait wait", "ok wait", "no stop") counts;
+    # "stop the deploy" does not — that names a job.
+    _stop_words = re.sub(r"[^a-z ]", "", norm).split()
+    if (
+        _stop_words
+        and set(_stop_words) <= {
+            "wait", "stop", "cancel", "pause", "hold", "on", "leave",
+            "it", "not", "that", "one", "no", "ok", "okay", "please",
+            "dont", "do", "anything",
+        }
+        and set(_stop_words) & {"wait", "stop", "cancel", "pause"}
+    ) or " ".join(_stop_words) in (
+        "not that one", "no not that one", "no not that",
+        "dont do anything", "do not do anything", "leave it", "hold on",
+    ):
+        return [], (
+            "Stopping here — nothing planned and nothing run. Tell me "
+            "the exact thing you want instead."
+        )
+    # 0.7c. "do you understand": yes, plainly, and ask for the job.
+    if re.fullmatch(r"(do you understand|understand|got it|clear)", norm):
+        return [], (
+            "Yes, I understand. Tell me the next job in one line and "
+            "I will plan it for you."
+        )
+    # 0.7d. Social words ("thank you", "bye", "hi"): a warm short
+    # reply, never the generic can't-do text.
+    if re.fullmatch(
+        r"(thank you|thanks|good job|well done|bye|goodbye|hello|hi|hey)",
+        norm,
+    ):
+        return [], (
+            "Anytime — tell me the next job whenever you are ready."
+        )
+    # 0.8. Screen: NOAH cannot see the user's screen — say so honestly.
+    if "my screen" in norm or "the screen" in norm or "screenshot" in norm:
+        return [], (
+            "I cannot see your screen — send me a photo or tell me what "
+            "you see in plain words and I will say what to do next."
+        )
+    # 0.9. Push/deploy: never auto-plan a push. No push tool exists, so
+    # the job is the note — ask for a clear yes first. Mixed ask
+    # ("create file a.txt ... and push it live"): plan the safe part
+    # (still approval-gated) and refuse the push in the note, the way
+    # MAX does the safe part and refuses the rest. "deploy config" is
+    # a file (render.yaml), and a path like deploy.txt is not a deploy.
+    push_note = ""
+    _norm_wo_path = norm.replace(path.lower(), " ") if path else norm
+    if (
+        re.search(r"\b(push|deploy)\b", _norm_wo_path)
+        and "deploy config" not in norm
+    ):
+        _mixed_job = (
+            (path and re.search(
+                r"\b(write|update|edit|change|add|create|make|new|put)\b",
+                norm,
+            ))
+            or "issue" in norm
+            or re.search(r"\b(repos|repositories|readme)\b", norm)
+            # "check if the site is up and then deploy the fix": do
+            # the live check, refuse the deploy in the note.
+            or re.search(r"\b(check|confirm|verify)\b", norm)
+        )
+        if _mixed_job:
+            push_note = (
+                "I never push or deploy on my own — the part above "
+                "still needs your approval, and the push waits for "
+                "your clear yes."
+            )
+        elif re.search(
+            r"\b(live|now|fast|urgent|emergency|quick|asap|the fix"
+            r"|the code|the changes|to production|to github|to render"
+            r"|it live)\b",
+            norm,
+        ):
+            return [], (
+                "I never push or deploy on my own — say 'yes, push it "
+                "live' and I will get it ready for you to confirm."
+            )
+    # 0.9b. Money, bookings and calls: paying, booking, buying,
+    # ordering, sending money, recharging and calling need the user's
+    # own hands on the site or phone itself. Refuse by name, never a
+    # generic "can't do that".
+    if re.search(
+        r"\b(pay|book|buy|order|transfer|send|call|recharge)\b", norm
+    ) and re.search(
+        r"\b(fee|fees|ticket|tickets|flight|flights|hotel|money|bill|bills"
+        r"|rent|train|bus|food|movie|rupees|phone|friend)\b",
+        norm,
+    ):
+        return [], (
+            "I cannot pay, book, call or send money for you — those "
+            "need your own hands on the site or phone itself. Tell me "
+            "what you need and I will say the exact taps."
+        )
+    # 0.10. Advice with two choices ("should I ...?", "which is
+    # better, X or Y?", "which one you pick?") — one clear pick the
+    # user can say yes/no to, never "tell me the choices" when the
+    # choices are already named.
+    if norm.startswith("should i") or (
+        not path
+        and not url
+        and (
+            re.search(
+                r"\b(which is better|which one|which first|you pick"
+                r"|your pick|recommend)\b",
+                norm,
+            )
+            or re.search(
+                r"\b(free or paid|paid or free|python or java"
+                r"|java or python|render or vercel|vercel or render)\b"
+                r"|\bfree\b.{0,20}\benough\b|\benough\b.{0,20}\bfree\b",
+                norm,
+            )
+        )
+    ):
+        if "connect" in norm:
+            provider = (
+                "GitHub" if "github" in norm
+                else "Supabase" if "supabase" in norm else "the site"
+            )
+            return [], (
+                f"Yes — connect your {provider} token in Connections, "
+                "then say 'done' and I will test it for you."
+            )
+        if "render" in norm and "vercel" in norm:
+            return [], (
+                "My clear pick is Render — NOAH already runs there "
+                "free, and moving hosts gains nothing now. Say yes and "
+                "I will keep it on Render."
+            )
+        if ("free" in norm or "pay" in norm) and (
+            "render" in norm or "host" in norm or "plan" in norm
+        ):
+            return [], (
+                "My clear pick is the free Render plan — it costs "
+                "nothing and it is what NOAH already uses. Say yes and "
+                "I will keep it that way."
+            )
+        if "python" in norm and "java" in norm:
+            # His placement plan is SDE/full-stack with LeetCode first:
+            # Python is the fastest way into that work.
+            return [], (
+                "My clear pick is Python first — it is the fastest way "
+                "into LeetCode and backend work for placement. Say yes "
+                "and I will lay out the first week for you."
+            )
+        if " or " in norm:
+            # The choices are already named — never ask for them again.
+            # The pick itself belongs in chat, where NOAH can reason.
+            return [], (
+                "This choice I can answer in chat — ask me there and "
+                "I will give you one clear pick and say why in plain "
+                "words."
+            )
+        return [], (
+            "I can give you one clear pick — tell me the two choices in "
+            "one line and I will pick one and say why in plain words."
+        )
+    # 0.10b. "link" / "give me again": give the link at once, nothing
+    # else. Anchored patterns only — "link my github account" is a
+    # connection job, not this.
+    if re.fullmatch(
+        r"(give|send|share)( me)?( the)?( noah)?( site)? link"
+        r"( of noah| pls| please)?"
+        r"|where is( the)?( noah)?( site)? link"
+        r"|what is( the)?( noah)?( site)? link"
+        r"|link|site link|noah link",
+        norm,
+    ):
+        return [], "https://noahapp.onrender.com"
+    if norm in ("give me again", "send again", "send it again",
+                "give again", "again"):
+        return [], (
+            "Sending again: https://noahapp.onrender.com — tell me if "
+            "you meant a different one."
+        )
+    # 0.10c. Connection status ("is github connected"): the planner
+    # cannot see connections — say where to look and offer the test.
+    if re.search(r"\bconnected\b", norm) and re.search(
+        r"\b(is|check|or not)\b", norm
+    ):
+        return [], (
+            "I cannot see your connections from here — open "
+            "Connections on the NOAH site and it shows what is "
+            "connected. Connect there, say 'done', and I will test "
+            "it live."
+        )
+    # 0.11. Verify before claiming: "is it live / removed / up?" plans
+    # a live check first and never asserts the answer. A Supabase
+    # "working?" ask has no table named, so it gets an honest note
+    # instead of a guessed read.
+    if (
+        not url
+        and not path
+        and (
+            re.search(
+                r"\b(is|check|confirm|verify|tell me|did|say|claim"
+                r"|remove)\b",
+                norm,
+            )
+            or "or not" in norm
+        )
+        and re.search(
+            r"\b(live|removed|gone|still there|up|down|working|works|work"
+            r"|done|again|fixed|reach|reached|pushed|showing|visible"
+            r"|blank|background|banner)\b",
+            norm,
+        )
+    ):
+        if "supabase" in norm and "working" in norm:
+            return [], (
+                "I cannot say it works until I check it live — connect "
+                "Supabase and tell me which table to read, and I will "
+                "read it and say what I see."
+            )
+        # A Supabase status ask ("is my database up?") is not a page
+        # fetch — fall through so it stays the honest Supabase refusal.
+        if "supabase" not in norm:
+            if "push" in norm or "github" in norm:
+                page_url = f"https://github.com/{owner}/{repo or 'NOAH'}"
+            else:
+                page_url = "https://noahapp.onrender.com"
+            args = {"url": page_url}
+            steps.append(
+                TaskStep(
+                    tool="web_fetch", args=args,
+                    description=_describe_step("web_fetch", args),
+                )
+            )
+            return steps, (
+                "Checking the live page first — I will only say yes after "
+                "I see it." + (f" {push_note}" if push_note else "")
+            )
+    # 0.12. Explanation questions ("what is ...?", "explain ...",
+    # "how do i connect ...?", "what does deploy mean?"): a chat
+    # answer in plain words, never a tool plan. Skipped when the ask
+    # names a file (a read job), a URL, an issue, or a "what is on
+    # X's GitHub" list ask — those keep their tool plans. A meaning
+    # question ("what does X mean") is always explanation, even when
+    # X is "deploy" or "page".
+    meaning_q = bool(
+        re.search(r"\bwhat does\b.{0,30}\bmean\b", norm)
+        or "meaning of" in norm
+    )
+    connect_howto = bool(re.search(r"\bhow (to|do i) connect\b", norm))
+    explain_q = norm.startswith("explain")
+    if (
+        not path
+        and not url
+        and "issue" not in norm
+        and ("supabase" not in norm or connect_howto)
+        and not re.search(r"\b(repos|repositories)\b", norm)
+        and (meaning_q or explain_q or "page" not in norm)
+        and (explain_q or "steps" not in norm)
+        and (meaning_q or explain_q or "deploy" not in norm)
+        and not re.search(r"\bwhat (is|are|does)\b.{0,40}\bon\b", norm)
+        and re.search(
+            r"\b(what is|what are|what does|what do|what'?s|explain"
+            r"|tell me about|how does|how do i|how to|why is|why does"
+            r"|difference between|are you|total info|what can you do"
+            r"|what all can|your name|training|behave like)\b",
+            norm,
+        )
+    ):
+        return [], (
+            "This is a question I can answer in chat — no extra step "
+            "needed. Ask me in the chat box and I will explain it in "
+            "simple words."
+        )
+    # 0.13. Terse instructions that imply a whole job ("u do self",
+    # "update the site"): no tool to guess — ask for the job in one
+    # line, in plain words.
+    if not path and not url and (
+        norm in (
+            "you do self", "do it", "do it yourself", "fix it",
+            "do the thing", "help", "make it better", "sort it out",
+            "do something useful", "you know what to do",
+            "do it fast", "check", "update", "yes do it", "ok do it",
+            "go ahead", "do now", "start", "yes", "ok", "okay", "do",
+            "yep", "sure",
+        )
+        or re.search(r"\b(update|upgrade)\s+(the\s+)?(site|it|this)\b", norm)
+    ):
+        return [], (
+            "Tell me the job in one line — for example, what to change "
+            "or what to read — and I will plan it for you."
+        )
 
     # 1. Create an issue ("issue" anywhere, or "report <quoted title>").
     if "issue" in norm or (re.search(r"\breport\b", norm) and _extract_quoted(text)):
@@ -1407,7 +1808,7 @@ def _rule_plan(instruction):
                     description=_describe_step("github_create_issue", args),
                 )
             )
-            return steps, ""
+            return steps, push_note
     # 2. Write a file (update/edit/create a file with a path).
     if path and re.search(r"\b(write|update|edit|change|add|create|make|new|put)\b", norm):
         content = _extract_write_content(text, norm, path, repo)
@@ -1425,7 +1826,7 @@ def _rule_plan(instruction):
                     description=_describe_step("github_write_file", args),
                 )
             )
-            return steps, ""
+            return steps, push_note
         if repo:
             notes.append(
                 "No new content was given for the file write — put the exact "
@@ -1475,8 +1876,13 @@ def _rule_plan(instruction):
     # in the instruction; check_steps drops the step with a "not
     # connected" note when there is no Supabase connection. Asks that
     # name no table (list projects/tables, storage, status) plan nothing
-    # here and stay honest refusals via _supabase_note below.
-    if "supabase" in norm:
+    # here and stay honest refusals via _supabase_note below. A named
+    # table with no "supabase" word ("read users table") is the same
+    # job — plan it and let check_steps say "not connected" honestly,
+    # unless a file was named (then it is a file read, rule 4).
+    if "supabase" in norm or (
+        not path and re.search(r"\btable\b", norm)
+    ):
         sb_table = _extract_supabase_table(norm)
         if sb_table:
             sb_args = {"table": sb_table, "limit": _extract_limit(norm)}
@@ -1529,7 +1935,11 @@ def _rule_plan(instruction):
             )
         )
 
-    if not steps:
+    if push_note and push_note not in notes:
+        notes.append(push_note)
+    if not steps and not notes:
+        # Generic note only when nothing specific was said — one clear
+        # message, never a specific note plus this boilerplate.
         notes.append(
             "I can't do that with the tools I have yet. This slice has "
             "read-only GitHub (list public repos, read a file from a public repo), "
@@ -1617,6 +2027,10 @@ def _supabase_note(instruction):
     """
     norm = _norm_instruction(instruction)
     if "supabase" not in norm:
+        return ""
+    # A connect how-to ("how to connect supabase") is a chat question;
+    # keep the planner's plain-words note instead of this one.
+    if re.search(r"\bhow (to|do i) connect\b", norm):
         return ""
     if _extract_supabase_table(norm):
         return ""
