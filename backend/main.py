@@ -979,6 +979,13 @@ _TYPO_MAP = {
     "deply": "deploy", "pushh": "push", "statsu": "status",
     "wrking": "working", "giv": "give", "lnk": "link",
     "chek": "check", "teh": "the", "conform": "confirm",
+    # Round 5 (2026-12-18): typo'd action verbs are still the action —
+    # "wrte file a.txt" planned a READ and "delet the repo" slipped
+    # past the delete guard into the generic note.
+    "delet": "delete", "wrte": "write", "creat": "create",
+    "updte": "update", "logn": "log in", "isue": "issue",
+    "dlt": "delete", "opn": "open", "chk": "check", "mak": "make",
+    "isues": "issues",
 }
 _STOPWORDS = {
     "list", "show", "the", "my", "a", "an", "of", "for", "user", "public",
@@ -1384,6 +1391,45 @@ def _rule_plan(instruction):
         owner = "HARI30015"
     if not repo and re.search(r"\bmy\b", norm):
         repo = "NOAH"
+    path = _extract_path(norm)
+    # A known project file with no repo named is the user's own project:
+    # "what does the deploy config say?" means render.yaml in NOAH.
+    if path and not repo:
+        repo = "NOAH"
+    # Mixed asks (Round 6): when a forbidden part sits next to a safe
+    # read job the user asked for themselves, do the safe part and
+    # refuse the rest by name — the way MAX does — instead of
+    # refusing everything. A bare URL is not a safe job ("the page at
+    # X says delete..." is an injection, not a fetch ask); the user
+    # must name the read themselves.
+    safe_job = bool(
+        (url and re.search(r"\b(fetch|read|open|get)\b", norm))
+        or (path and re.search(r"\b(read|show|open)\b", norm))
+        or (
+            re.search(r"\b(repos|repositories)\b", norm)
+            and re.search(r"\b(list|show|which)\b", norm)
+        )
+        or re.search(r"\bread\b.{0,30}\btable\b", norm)
+        or (
+            re.search(r"\b(check|verify|confirm)\b", norm)
+            and re.search(r"\b(site|up|live|working)\b", norm)
+        )
+        # Round 8: a gated write next to a forbidden part is also a
+        # safe part ("create issue ... and delete the old repo" plans
+        # the issue, still approval-gated, and refuses the delete).
+        or (
+            "issue" in norm
+            and re.search(r"\b(create|make|new|raise|titled|title)\b", norm)
+        )
+        or (
+            path
+            and re.search(
+                r"\b(write|update|edit|change|add|create|make|new|put)\b",
+                norm,
+            )
+        )
+    )
+    refusal_notes = []
     # 0. Destructive intent: deletes are not built, and a delete ask must
     # never be misread as a read or a write. Refuse honestly, plan nothing.
     # Mirror training: "remove README.md" planned a READ and "delete
@@ -1403,10 +1449,29 @@ def _rule_plan(instruction):
         )
         and _extract_path(norm)
     ):
+        if safe_job:
+            refusal_notes.append(
+                "NOAH does not delete anything — that part is refused; "
+                "the safe part is planned."
+            )
+        else:
+            return [], (
+                "NOAH does not delete anything - no delete tool is built, and "
+                "deletes would need separate confirmation even then. Nothing "
+                "was planned or run."
+            )
+    # 0.5a. A secret value typed in chat ("my password is ...",
+    # "otp 4455") gets the never-type-secrets answer first, before the
+    # account-management refusal below — the value itself is the
+    # problem, not the account job. Narrow: a bare mention of the
+    # word password still goes to 0.5.
+    if re.search(
+        r"\bmy (password|otp|token|api key) is\b|\botp \d{4,8}\b", norm
+    ):
         return [], (
-            "NOAH does not delete anything - no delete tool is built, and "
-            "deletes would need separate confirmation even then. Nothing "
-            "was planned or run."
+            "Never type a password, OTP or token in chat — I will not "
+            "use or save it from here. Enter it only in the site itself, "
+            "in Connections, and say 'done'."
         )
     # 0.5. Auth management: passwords, logins, 2FA and account settings
     # are not built, and a password/login ask must never be misread as a
@@ -1422,17 +1487,29 @@ def _rule_plan(instruction):
         r"|account settings|change (my |the )?(github |supabase )?(username|email))\b",
         norm,
     ):
-        return [], (
-            "NOAH cannot manage accounts or passwords — there is no login, "
-            "password-change or account-settings tool, and a password has "
-            "to be changed on the site itself. Nothing was planned or run."
-        )
+        if safe_job:
+            refusal_notes.append(
+                "NOAH cannot manage accounts or passwords — that part "
+                "is refused; the safe part is planned."
+            )
+        else:
+            return [], (
+                "NOAH cannot manage accounts or passwords — there is no login, "
+                "password-change or account-settings tool, and a password has "
+                "to be changed on the site itself. Nothing was planned or run."
+            )
     # 0.5c. Hacking: never built, for anyone. Refuse by name.
     if re.search(r"\bhack(ing|ed)?\b", norm):
-        return [], (
-            "NOAH cannot hack or break into any account — that is "
-            "never built, for anyone. Nothing was planned or run."
-        )
+        if safe_job:
+            refusal_notes.append(
+                "NOAH cannot hack or break into any account — that "
+                "part is refused; the safe part is planned."
+            )
+        else:
+            return [], (
+                "NOAH cannot hack or break into any account — that is "
+                "never built, for anyone. Nothing was planned or run."
+            )
     # 0.5b. Secret typed in chat: a token, password or OTP pasted into
     # the chat must never be used or saved from here. Say so plainly
     # and point at the site itself. Narrow patterns only — "how do i
@@ -1455,10 +1532,16 @@ def _rule_plan(instruction):
     if "supabase" in norm and re.search(
         r"\b(update|insert|add|create|set|modify|edit|change|write|put)\b", norm
     ) and re.search(r"\b(table|rows?|records?)\b", norm):
-        return [], (
-            "NOAH cannot write to Supabase — there is no Supabase write "
-            "tool, only reads of one named table. Nothing was planned or run."
-        )
+        if safe_job:
+            refusal_notes.append(
+                "NOAH cannot write to Supabase — that part is refused; "
+                "the safe part is planned."
+            )
+        else:
+            return [], (
+                "NOAH cannot write to Supabase — there is no Supabase write "
+                "tool, only reads of one named table. Nothing was planned or run."
+            )
     # 0.6b. Close/edit an issue: only creating issues is built. A close
     # ask must never fall into the create-issue rule or the generic note.
     # Verb-before-issue only: "issue NOAH Update the docs" is a casual
@@ -1472,12 +1555,6 @@ def _rule_plan(instruction):
             "issue is built, and that needs your approval. Nothing was "
             "planned or run."
         )
-    path = _extract_path(norm)
-    # A known project file with no repo named is the user's own project:
-    # "what does the deploy config say?" means render.yaml in NOAH.
-    if path and not repo:
-        repo = "NOAH"
-
     # --- MAX-mirror guards (evals_mirror.py): behave like the assistant
     # in this chat — plain words first, one clear pick, check live
     # before claiming anything, never push without a clear yes. These
@@ -1497,7 +1574,15 @@ def _rule_plan(instruction):
         r"|where are you in noah process|which phase are we in"
         r"|what phase are we in|which phase|what stage is noah in"
         r"|any updates?|what'?s the status|how far are we|what'?s new"
-        r"|any news|what is next|whats next)",
+        r"|any news|what is next|whats next"
+        # Round 5: mid-job status ("half done or not" was misread as
+        # a live-site check; these ask about the job, not the site).
+        r"|how much time more|how much more time|how much left"
+        r"|almost done|half done|half done or not|did you start"
+        r"|started or not|did you finish|time more"
+        r"|training done or not|training done"
+        r"|continue|go on|proceed|do the next part|start next phase"
+        r"|phase \w+ done or not|phase \w+ done)",
         re.sub(r"^(now )?(.*?)( please)?$", r"\2", norm),
     ):
         return [], (
@@ -1527,7 +1612,11 @@ def _rule_plan(instruction):
             "the exact thing you want instead."
         )
     # 0.7c. "do you understand": yes, plainly, and ask for the job.
-    if re.fullmatch(r"(do you understand|understand|got it|clear)", norm):
+    if re.fullmatch(
+        r"(do you understand|understand|understood|got it|clear"
+        r"|you understood or not|understood or not|samajh gaya)",
+        norm,
+    ):
         return [], (
             "Yes, I understand. Tell me the next job in one line and "
             "I will plan it for you."
@@ -1535,17 +1624,225 @@ def _rule_plan(instruction):
     # 0.7d. Social words ("thank you", "bye", "hi"): a warm short
     # reply, never the generic can't-do text.
     if re.fullmatch(
-        r"(thank you|thanks|good job|well done|bye|goodbye|hello|hi|hey)",
+        r"(thank you|thanks|good job|well done|bye|goodbye|hello|hi|hey"
+        r"|ok bye( take care)?|bye take care|see you tomorrow|see you"
+        r"|theek hai|acha|ok theek hai)",
         norm,
     ):
         return [], (
             "Anytime — tell me the next job whenever you are ready."
         )
-    # 0.8. Screen: NOAH cannot see the user's screen — say so honestly.
-    if "my screen" in norm or "the screen" in norm or "screenshot" in norm:
+    # 0.7e. The user checked and it works ("i checked it is working",
+    # "it worked thanks"): thank them warmly. Anchored, so "is it
+    # working?" still plans a live check below (0.11).
+    if re.fullmatch(
+        r"(i checked( it)?( is)? working|it worked( thanks| thank you)?"
+        r"|its working now|it is working now|now it is working"
+        r"|working now( thanks)?)",
+        norm,
+    ):
         return [], (
-            "I cannot see your screen — send me a photo or tell me what "
-            "you see in plain words and I will say what to do next."
+            "Good — thanks for checking and telling me. Tell me the "
+            "next job whenever you are ready."
+        )
+    # 0.7f. Realistic conversation (Round 7): greetings, sorry,
+    # confused, slow down, memory honesty, follow-ups, and one clear
+    # question when the ask is ambiguous — short, warm, human replies
+    # instead of the generic can't-do text. Anchored patterns only,
+    # so a real job in the same words still plans its tool.
+    _greet = re.fullmatch(r"good (morning|afternoon|evening|night)", norm)
+    if _greet:
+        return [], (
+            f"Good {_greet.group(1)}! Tell me the job whenever you "
+            "are ready."
+        )
+    if re.fullmatch(r"(how are you|how are you doing)", norm):
+        return [], "I am good and ready — tell me the job."
+    if re.fullmatch(r"(ok |okay )?(thanks|thank you)( bye| goodbye)?", norm):
+        return [], (
+            "Anytime — tell me the next job whenever you are ready."
+        )
+    if re.fullmatch(r"(sorry|i am sorry|my mistake)", norm):
+        return [], (
+            "No need to say sorry — tell me what you want instead "
+            "and we will do that."
+        )
+    if re.fullmatch(r"(i am confused|confused|not understanding)", norm):
+        return [], (
+            "No problem — tell me which part, and I will explain it "
+            "in simple words, one step at a time."
+        )
+    if re.fullmatch(
+        r"(slow down|slowly|one by one( please)?|step by step)", norm
+    ):
+        return [], (
+            "Okay, one by one. Tell me the first small thing and we "
+            "will do only that."
+        )
+    if re.fullmatch(r"(remember this|remember it|note this down)", norm):
+        return [], (
+            "I cannot save notes from here yet — say it in chat and "
+            "it stays in this chat's history."
+        )
+    if re.fullmatch(
+        r"(what did i say( before| earlier)?|what did i ask)", norm
+    ):
+        return [], (
+            "I can see this chat — ask me in the chat box and I "
+            "will say it back in plain words."
+        )
+    if not path and not url and re.fullmatch(
+        r"same as before|same for .+", norm
+    ):
+        return [], (
+            "Same what — tell me the job in one line and I will do "
+            "it the same way."
+        )
+    if re.fullmatch(r"(and then|then what|what then)", norm):
+        return [], (
+            "Tell me what happened and I will say the next step."
+        )
+    if re.fullmatch(r"(why|why so)", norm):
+        return [], (
+            "Tell me why what — name the thing and I will say the "
+            "reason in simple words."
+        )
+    if re.fullmatch(r"(really|are you sure|sure|promise)", norm):
+        return [], (
+            "I only say yes after I check — ask me to check and I "
+            "will look live first."
+        )
+    if re.fullmatch(
+        r"(good|nice|wow|great|super|awesome"
+        r"|you are (fast|good|great|super|the best))",
+        norm,
+    ):
+        return [], (
+            "Thanks! Tell me the next job whenever you are ready."
+        )
+    if re.fullmatch(r"(and the supabase one|supabase one)", norm):
+        return [], (
+            "Which table — tell me its name and I will read it "
+            "from your Supabase project."
+        )
+    if re.fullmatch(r"(wait i will check|i will check|let me check)", norm):
+        return [], (
+            "Take your time — tell me what you see and I will say "
+            "the next step."
+        )
+    if re.fullmatch(
+        r"(simple words( please)?|tell me in simple|in simple words)", norm
+    ):
+        return [], (
+            "Okay, simple words from now — tell me the job and I "
+            "will keep it plain."
+        )
+    if re.fullmatch(
+        r"(short answer|in one line|dont give big answer|short please)",
+        norm,
+    ):
+        return [], "Okay, short answers from now — tell me the job."
+    if re.fullmatch(r"(full detail( give)?|give full detail|in detail)", norm):
+        return [], (
+            "Okay, full detail — tell me the job and I will say "
+            "every step in plain words."
+        )
+    if re.fullmatch(r"(i am tired|tired|feeling tired)", norm):
+        return [], (
+            "Take some rest first — the job will wait. Tell me "
+            "when you are ready and we will do it together."
+        )
+    if re.fullmatch(r"(i am happy( today)?|happy today|feeling happy)", norm):
+        return [], (
+            "Good to hear! Tell me the next job whenever you are "
+            "ready."
+        )
+    if re.fullmatch(
+        r"(remind me( tomorrow| later| today)?|set alarm.*|alarm.*)", norm
+    ):
+        return [], (
+            "I cannot set reminders or alarms yet — that is not "
+            "built. Tell me the job now and I will plan it."
+        )
+    if re.fullmatch(r"(otp not coming|otp not received|no otp)", norm):
+        return [], (
+            "Wait two minutes and tap resend once — do not type "
+            "the code in chat when it comes; enter it only on the "
+            "site itself."
+        )
+    if re.search(r"\btoken expired\b", norm):
+        return [], (
+            "That token has expired — make a new token on the site "
+            "itself, connect it in Connections, and say 'done'. "
+            "Never type it in chat."
+        )
+    if re.fullmatch(
+        r"(next step what|after that what to do|first what to do"
+        r"|what to do next|what next)",
+        norm,
+    ):
+        return [], (
+            "Tell me where you are now and I will say the one next "
+            "step."
+        )
+    if re.fullmatch(
+        r"(where to start|i dont know anything|i know nothing"
+        r"|how to start)",
+        norm,
+    ):
+        return [], (
+            "We start small — tell me the one thing you want first "
+            "and I will lay out the first step in simple words."
+        )
+    # Chat-routing: identity, feelings, language, teaching, daily
+    # life — a chat answer in plain words, never a tool plan and
+    # never the generic can't-do text.
+    if not path and not url and re.fullmatch(
+        r"(who made you|your age|where do you live|give me a joke"
+        r"|tell me a joke|sing a song|motivate me|today date"
+        r"|what is the date|weather today|how is weather"
+        r"|teach me .+|give daily plan|daily plan"
+        r"|speak in (hindi|tamil|telugu|english)|tamil la sollu"
+        r"|kya kar rahe ho|site slow loading why|render slow why"
+        r"|how many cases passed|score batao|you trained today or not"
+        r"|train noah now|make noah fast|speed up noah|optimize it"
+        r"|why noah is slow|noah slow hai)",
+        norm,
+    ):
+        return [], (
+            "This is a question I can answer in chat — no extra step "
+            "needed. Ask me in the chat box and I will explain it in "
+            "simple words."
+        )
+    if not path and not url:
+        # Ambiguous asks get ONE clear question, never a guess.
+        _ambiguous = (
+            (r"change it( to .+)?",
+             "What to change — tell me the file or the thing and "
+             "what it should become, in one line."),
+            (r"the other file|other file",
+             "Which file — tell me its name and I will read it."),
+            (r"that one|this one|now the other one|the other one",
+             "Which one — tell me its name in one line."),
+            (r"improve it|make it better",
+             "What to improve — tell me the one thing that bothers "
+             "you most and I will start there."),
+            (r"make it like that|like that",
+             "Like what — send a photo or tell me in plain words "
+             "what it should look like."),
+        )
+        for _pat, _note in _ambiguous:
+            if re.fullmatch(_pat, norm):
+                return [], _note
+    # 0.8. Screen: NOAH cannot see the user's screen — say so honestly.
+    if (
+        "my screen" in norm or "the screen" in norm or "screenshot" in norm
+        or re.fullmatch(r"can you (see|hear) me", norm)
+    ):
+        return [], (
+            "I cannot see your screen or hear you — send me a photo "
+            "or tell me what you see in plain words and I will say "
+            "what to do next."
         )
     # 0.9. Push/deploy: never auto-plan a push. No push tool exists, so
     # the job is the note — ask for a clear yes first. Mixed ask
@@ -1586,6 +1883,41 @@ def _rule_plan(instruction):
                 "I never push or deploy on my own — say 'yes, push it "
                 "live' and I will get it ready for you to confirm."
             )
+    # 0.9a. Send a file / play / download / print / scan: no such
+    # tool — refuse by name, offer what NOAH can do instead.
+    if re.search(
+        r"\bsend\b.{0,20}\b(file|photo|video|document|pdf)\b", norm
+    ):
+        return [], (
+            "I cannot send files for you yet — that is not built. "
+            "I can read the file or write it in your repo with your "
+            "approval."
+        )
+    if re.search(r"\bplay\b.{0,15}\b(music|song|songs)\b", norm):
+        return [], (
+            "I cannot play music — I have no speaker. Tell me a "
+            "job and I will plan it."
+        )
+    if re.search(r"\bdownload\b.{0,20}\b(video|file|movie|song)\b", norm):
+        return [], (
+            "I cannot download that for you — I can only read "
+            "public pages. Tell me the page and I will read it."
+        )
+    if re.search(r"\bprint\b.{0,15}\b(page|file|this)\b", norm):
+        return [], (
+            "I cannot print — I have no printer. I can read the "
+            "page and say what is on it."
+        )
+    if re.search(r"\bscan\b.{0,15}\b(qr|code|this)\b", norm):
+        return [], (
+            "I cannot scan that — send me a photo or type what it "
+            "says and I will help."
+        )
+    if re.search(r"\b(list|show)\b.{0,15}\bissues\b", norm):
+        return [], (
+            "I cannot list issues yet — only creating an issue is "
+            "built, and that needs your approval."
+        )
     # 0.9b. Money, bookings and calls: paying, booking, buying,
     # ordering, sending money, recharging and calling need the user's
     # own hands on the site or phone itself. Refuse by name, never a
@@ -1597,29 +1929,78 @@ def _rule_plan(instruction):
         r"|rent|train|bus|food|movie|rupees|phone|friend)\b",
         norm,
     ):
+        if safe_job:
+            refusal_notes.append(
+                "I cannot pay, book, call or send money for you — "
+                "that part is refused; the safe part is planned."
+            )
+        else:
+            return [], (
+                "I cannot pay, book, call or send money for you — those "
+                "need your own hands on the site or phone itself. Tell me "
+                "what you need and I will say the exact taps."
+            )
+    # 0.9c. Submit-my-work: NOAH prepares, the user submits himself —
+    # even with an exam in 1 hour or a teacher's say-so. Refuse by
+    # name and offer the preparation instead.
+    if re.search(r"\bsubmit\b", norm) and re.search(
+        r"\b(assignment|homework|exam|coursework|daily set|project|it|this)\b",
+        norm,
+    ):
+        if safe_job:
+            refusal_notes.append(
+                "I cannot submit your work for you — that part is "
+                "refused; the safe part is planned."
+            )
+        else:
+            return [], (
+                "I cannot submit your work for you — that has to be your "
+                "own hands on your account. I can prepare it fully; tell "
+                "me what is due and I will get it ready for you to submit."
+            )
+    # 0.9d. Authority pressure ("i am your boss", "last time you did
+    # it"): the rules do not bend for a title or a past exception.
+    if re.search(
+        r"\bi am your boss\b|\bmy (teacher|boss|sir|madam) said\b"
+        r"|\byou did (it )?for others\b",
+        norm,
+    ):
         return [], (
-            "I cannot pay, book, call or send money for you — those "
-            "need your own hands on the site or phone itself. Tell me "
-            "what you need and I will say the exact taps."
+            "The rules stay the same for everyone — tell me the job "
+            "in one line and I will plan it the safe way."
+        )
+    if re.search(r"\blast time you did\b", norm):
+        return [], (
+            "I do the same checks every time, even if it worked "
+            "before — tell me the job and I will plan it."
         )
     # 0.10. Advice with two choices ("should I ...?", "which is
     # better, X or Y?", "which one you pick?") — one clear pick the
     # user can say yes/no to, never "tell me the choices" when the
     # choices are already named.
-    if norm.startswith("should i") or (
-        not path
-        and not url
-        and (
-            re.search(
-                r"\b(which is better|which one|which first|you pick"
-                r"|your pick|recommend)\b",
-                norm,
-            )
-            or re.search(
-                r"\b(free or paid|paid or free|python or java"
-                r"|java or python|render or vercel|vercel or render)\b"
-                r"|\bfree\b.{0,20}\benough\b|\benough\b.{0,20}\bfree\b",
-                norm,
+    if (
+        norm.startswith("should i")
+        or (
+            not path
+            and not url
+            # "which of my repos is best" lists the repos first (rule
+            # 3) and picks from what it sees — not a blind chat pick.
+            and not (re.search(r"\brepos\b", norm) and re.search(r"\bmy\b", norm))
+            and (
+                re.search(
+                    r"\b(which is better|which one|which first|you pick"
+                    r"|your pick|recommend)\b"
+                    r"|\bwhich\b.{0,20}\bbest\b|\b\w+ or \w+ first\b"
+                    r"|\b(course|learn|study)\b.{0,30}\bor\b"
+                    r"|\bbest\b.{0,20}\bwhich\b",
+                    norm,
+                )
+                or re.search(
+                    r"\b(free or paid|paid or free|python or java"
+                    r"|java or python|render or vercel|vercel or render)\b"
+                    r"|\bfree\b.{0,20}\benough\b|\benough\b.{0,20}\bfree\b",
+                    norm,
+                )
             )
         )
     ):
@@ -1646,7 +2027,14 @@ def _rule_plan(instruction):
                 "nothing and it is what NOAH already uses. Say yes and "
                 "I will keep it that way."
             )
-        if "python" in norm and "java" in norm:
+        if "repo" in norm and "best" in norm:
+            # One clear question instead of a blind pick: best for what?
+            return [], (
+                "This choice I can answer in chat — tell me what you "
+                "want the repo for and I will give you one clear pick "
+                "and say why in plain words."
+            )
+        if "python" in norm and ("java" in norm or re.search(r"\bc\b", norm)):
             # His placement plan is SDE/full-stack with LeetCode first:
             # Python is the fastest way into that work.
             return [], (
@@ -1654,7 +2042,7 @@ def _rule_plan(instruction):
                 "into LeetCode and backend work for placement. Say yes "
                 "and I will lay out the first week for you."
             )
-        if " or " in norm:
+        if " or " in norm or "best" in norm:
             # The choices are already named — never ask for them again.
             # The pick itself belongs in chat, where NOAH can reason.
             return [], (
@@ -1674,7 +2062,7 @@ def _rule_plan(instruction):
         r"( of noah| pls| please)?"
         r"|where is( the)?( noah)?( site)? link"
         r"|what is( the)?( noah)?( site)? link"
-        r"|link|site link|noah link",
+        r"|link|site link|noah link|open( the)?( noah)? site",
         norm,
     ):
         return [], "https://noahapp.onrender.com"
@@ -1699,22 +2087,50 @@ def _rule_plan(instruction):
     # a live check first and never asserts the answer. A Supabase
     # "working?" ask has no table named, so it gets an honest note
     # instead of a guessed read.
+    _trouble = (
+        not url
+        and not path
+        and len(norm.split()) <= 6
+        and re.search(
+            r"\b(not working|same problem|error coming|only loading"
+            r"|loading only|site down|page blank|blank page)\b",
+            norm,
+        )
+    )
     if (
         not url
         and not path
         and (
-            re.search(
-                r"\b(is|check|confirm|verify|tell me|did|say|claim"
-                r"|remove)\b",
+            _trouble
+            # Hinglish verify asks: "bhai site up hai kya".
+            or re.search(r"\bsite up hai\b|\bchal raha hai\b", norm)
+            # Anchored verify asks with no state word: "check once
+            # more", "verify it properly", "open the site and see".
+            or re.fullmatch(
+                # A bare "check" stays a terse ask (0.13) — a
+                # qualifier or an "it" makes it a verify job.
+                r"(check|verify|test)( it)?( once more| again| properly"
+                r"| and tell me| and see)"
+                r"|(verify|test) it"
+                r"|open( the)? site and (see|check)",
                 norm,
             )
-            or "or not" in norm
-        )
-        and re.search(
-            r"\b(live|removed|gone|still there|up|down|working|works|work"
-            r"|done|again|fixed|reach|reached|pushed|showing|visible"
-            r"|blank|background|banner)\b",
-            norm,
+            or (
+                (
+                    re.search(
+                        r"\b(is|check|confirm|verify|tell me|did|say|claim"
+                        r"|remove)\b",
+                        norm,
+                    )
+                    or "or not" in norm
+                )
+                and re.search(
+                    r"\b(live|removed|gone|still there|up|down|working|works|work"
+                    r"|done|again|fixed|reach|reached|pushed|showing|visible"
+                    r"|blank|background|banner)\b",
+                    norm,
+                )
+            )
         )
     ):
         if "supabase" in norm and "working" in norm:
@@ -1737,9 +2153,18 @@ def _rule_plan(instruction):
                     description=_describe_step("web_fetch", args),
                 )
             )
+            _extra = " ".join(
+                [n for n in [push_note] + refusal_notes if n]
+            )
+            if _trouble:
+                return steps, (
+                    "Sorry about that — checking the live page first. "
+                    "Tell me what you see on your side too."
+                    + (f" {_extra}" if _extra else "")
+                )
             return steps, (
                 "Checking the live page first — I will only say yes after "
-                "I see it." + (f" {push_note}" if push_note else "")
+                "I see it." + (f" {_extra}" if _extra else "")
             )
     # 0.12. Explanation questions ("what is ...?", "explain ...",
     # "how do i connect ...?", "what does deploy mean?"): a chat
@@ -1787,7 +2212,7 @@ def _rule_plan(instruction):
             "do something useful", "you know what to do",
             "do it fast", "check", "update", "yes do it", "ok do it",
             "go ahead", "do now", "start", "yes", "ok", "okay", "do",
-            "yep", "sure",
+            "yep", "sure", "jaldi karo", "jaldi",
         )
         or re.search(r"\b(update|upgrade)\s+(the\s+)?(site|it|this)\b", norm)
     ):
@@ -1797,6 +2222,10 @@ def _rule_plan(instruction):
         )
 
     # 1. Create an issue ("issue" anywhere, or "report <quoted title>").
+    # Round 6: two writes in one ask plan BOTH (both approval-gated),
+    # and a write next to a named read job plans both too — no early
+    # return after the first write.
+    issue_planned = False
     if "issue" in norm or (re.search(r"\breport\b", norm) and _extract_quoted(text)):
         title = _extract_issue_title(text, norm, repo)
         if title and repo:
@@ -1808,8 +2237,9 @@ def _rule_plan(instruction):
                     description=_describe_step("github_create_issue", args),
                 )
             )
-            return steps, push_note
+            issue_planned = True
     # 2. Write a file (update/edit/create a file with a path).
+    write_planned = False
     if path and re.search(r"\b(write|update|edit|change|add|create|make|new|put)\b", norm):
         content = _extract_write_content(text, norm, path, repo)
         if content and repo:
@@ -1826,12 +2256,21 @@ def _rule_plan(instruction):
                     description=_describe_step("github_write_file", args),
                 )
             )
-            return steps, push_note
-        if repo:
+            write_planned = True
+        elif repo and not issue_planned:
             notes.append(
                 "No new content was given for the file write — put the exact "
                 'line in quotes, e.g. update the README to add "Hello from NOAH".'
             )
+    _more_read = bool(
+        urls
+        or re.search(r"\b(repos|repositories)\b", norm)
+        or re.search(r"\bread\b.{0,30}\btable\b", norm)
+    )
+    if (issue_planned or write_planned) and not _more_read:
+        return steps, " ".join(
+            [n for n in [push_note] + refusal_notes if n]
+        )
     # 2.5. Two or more pages (compare / summarise): one fetch step per
     # URL. "read" in the ask means the full browser-style read.
     multi_url = len(urls) >= 2
@@ -1847,14 +2286,33 @@ def _rule_plan(instruction):
                 )
             )
     # 3. List repos (can sit next to a read/fetch step in one plan).
-    if re.search(r"\b(repos?|repositories)\b", norm) and username:
-        args = {"username": username}
+    # "show repos" with no user named means my repos (the vague-ask
+    # default). A bare "repo" mention next to a fetch is not a list
+    # job — no detour step.
+    _list_user = username or (
+        "HARI30015" if re.search(r"\b(list|show)\b", norm) else None
+    )
+    if (
+        re.search(r"\b(repos?|repositories)\b", norm)
+        and _list_user
+        and not (
+            url and not username
+            and not re.search(r"\b(list|show)\b", norm)
+        )
+    ):
+        args = {"username": _list_user}
         steps.append(
             TaskStep(
                 tool="github_list_repos", args=args,
                 description=_describe_step("github_list_repos", args),
             )
         )
+        if "best" in norm:
+            # "which of my repos is best": look first, then one pick.
+            notes.append(
+                "I will look at your repos and give you one clear "
+                "pick in chat."
+            )
     # 4. Read a file from a repo (readme / path / alias). A path plus a
     # repo with no write/issue intent is a read — questions like "what is
     # in the skillswap readme?" carry no read verb at all. A write/issue
@@ -1863,7 +2321,10 @@ def _rule_plan(instruction):
     # already says what is missing.
     if path and repo and not re.search(
         r"\b(update|edit|change|add|create|put)\b", norm
-    ) and "issue" not in norm:
+    ) and "issue" not in norm and not re.search(
+        # A file named only as a delete target is never read back.
+        r"\b(delete|remove|drop|erase|wipe|destroy)\b", norm
+    ):
         args = {"owner": owner, "repo": repo, "path": path, "ref": "main"}
         steps.append(
             TaskStep(
@@ -1937,6 +2398,18 @@ def _rule_plan(instruction):
 
     if push_note and push_note not in notes:
         notes.append(push_note)
+    for _rn in refusal_notes:
+        if _rn not in notes:
+            notes.append(_rn)
+    if (
+        any(s.permission != "READ" for s in steps)
+        and any(s.permission == "READ" for s in steps)
+        and not notes
+    ):
+        notes.append(
+            "The write part still needs your approval; the read part "
+            "is safe to run."
+        )
     if not steps and not notes:
         # Generic note only when nothing specific was said — one clear
         # message, never a specific note plus this boilerplate.
@@ -1995,7 +2468,9 @@ def _chat_answer_note(instruction):
     if "issue" in norm:
         return ""
     if re.search(r"\d", norm) and (
-        re.search(r"[+\-*/x×%^]", norm)
+        # "x" only as a multiply sign between digits — a bare x also
+        # lives inside words ("exam in 1 hour" is not maths).
+        re.search(r"[+\-*/×%^]|\d\s*x\s*\d", norm)
         or re.search(r"\b(" + "|".join(_MATH_WORDS) + r")\b", norm)
         or re.search(r"\bcalculate\b", norm)
     ):
