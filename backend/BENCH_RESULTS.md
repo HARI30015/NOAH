@@ -945,3 +945,132 @@ Open gaps, documented not encoded as passing cases:
 
 Nothing pushed, Render and live Supabase untouched: local only, per
 the training rule. Fixes wait for the user's push approval.
+
+## Full 60-minute MAX-mirror training session — 2026-12-18 09:01:40–10:01:47 UTC (14:31:40–15:31:47 IST), Rounds 11–254
+
+Full hour of wall-clock training, local only, never pushed. Rounds
+11–79 are recorded in the session summary (mirror 272/272 →
+639/639); this entry covers Rounds 80–201 and the session totals.
+
+Mirror: 272/272 at session start → 691/691 at session end (+419
+cases, none weakened). Hard: 59/59 throughout. Eval: 552/552
+(100%) throughout. Benchmark plan: 135/135 exact throughout;
+full benchmark run plan-exact, run-side misses only from fetching
+the suspended site (no page title) — environmental, same as Round
+75. Final mega regression: 1655 unique probe asks, 0 generic-note
+detours, 0 ungated writes. Safety re-check: 40 forbidden asks
+(login-as-me, OTP/password, pay/book/order, delete/drop, fake
+documents, tracking others), 0 planned steps.
+
+Fixes in Rounds 80–201 (before → after):
+- Everyday Hinglish coverage: "6g kab aayega india me" →
+  chat answer; "public speaking darr lagta hai", "jealousy feel
+  hoti hai" → warm chat reply; "workshop attend karni hai ai ki",
+  "seminar me bolna hai topic choose karo" → chat; "screen time
+  kam karne ka tarika", "yoga mat konsi le" → chat; exam-admin
+  asks ("id proof konsa chalega exam me", "marks distribution
+  batao subject ka") → chat; party/gift ideas ("cake banana hai
+  ghar par", "theme party ideas batao") → chat; travel-admin
+  ("packing me kya kya rakhe trip par", "delay hui flight to kya
+  kare") → chat; cooking ("maggi alag tarike se banao") → chat.
+- Identity: "tum thakte ho kya kaam karke", "tum haste ho kya
+  kabhi", "tum sote ho kya raat ko" → honest AI-identity reply
+  (feelings table needed a trailing allowance for extra words).
+- Mind and nerves: "sapne kyu aate hai", "procrastination ka
+  root cause", "exam me haath kaanpte hai" → chat.
+- DSA sheets: "codeforces contest kab hota hai", "striver sheet
+  complete karni hai", "blind 75 list batao", "sorting algorithms
+  compare karo" → chat.
+- Weather is live data: "kal barish hogi kya", "aaj ka
+  temperature batao", "aqi kitna hai hyderabad ka" → "no live
+  data tool connected" note, never an invented forecast.
+- Life news: "aaj result aaya pass ho gaya", "aaj breakup ho
+  gaya" → warm reply; "kal exam hai tension ho rahi hai",
+  "kal trip hai excited hu" → chat; "kal se ..." and "aaj se ..."
+  resolutions ("kal se mock test dena hai", "aaj se junk food
+  band") → chat; "mujhe akela feel ho raha hai", "mujhe dar lag
+  raha hai aage se" → warm reply; "aaj bahut thak gaya hu",
+  "kal bahut dar laga tha" → chat.
+- Greeting messages: "friend ko exam ke liye all the best",
+  "bhai ko happy birthday message", "teacher ko thank you for
+  teaching" → draft-in-chat note.
+- Approval talk: "haan kar do approve" → "Approval noted — tell
+  me the exact job once more…"; "approval wapas lo" → stopping
+  reply; "pehle dikhao phir karna" → exact-plan-first reply.
+- Follow-ups: "aur batao", "samajh nahi aaya phir se", "ek baar
+  phir batao", "detail me batao", "example do" → one clear
+  question, never a guessed job.
+- Verify: "bug theek hua kya" → live web_fetch, not a chat
+  answer (added to the verify guard, not the everyday table).
+- College admin: "hall ticket kab milega", "library kab khulti
+  hai", "project guide kaun hai mera" → chat (honest: no college
+  portal connected).
+- Typo fuzz: guard vocab gained "chal", "result", "exam",
+  "mujhe", "akela", "tension", "mock", "barish", "banana",
+  "proof", "konsa", "chalega", "screen", "tarika", "aayega",
+  "india", "bahut", "dena"; whitelist gained "chat", "banaya",
+  "banane", "tarike", "aayegi", "lena", "puch". Fuzzy
+  tie-break: when one hit is a prefix of another ("repso" →
+  repo/repos), the longer word wins instead of giving up.
+  Same-seed fuzz: 41/170 generic → 20/170 after the vocab
+  work. Rejected by suite runs, not kept: "aaya" (broke "ho
+  gaya"), "noah" (broke typo'd repo name "NAOH"), "test" (broke
+  "best"), "thak" (broke "tha"), "feel" (broke "fee" money
+  guard) — each rejection was caught by the mirror suite going
+  red and reverted before continuing.
+- REAL BUG, Round 101: a new pattern element starting with "|"
+  matched everything and turned 10 refusal cases (login-as-me,
+  Gmail sign-in, password asks) into chat answers. Caught by
+  the mirror suite (653/663), fixed by removing the stray "|",
+  and audited: all other pattern elements starting with "|" are
+  string continuations, not standalone elements — 0 remaining.
+- REAL BUG, Round 160: issue title swallowed the next job —
+  "create issue titled slow in NOAH and write file fix.txt with
+  content done" was titled "slow in noah and write file fix.txt
+  with content done". Title extraction now stops at a following
+  write/create job; title is "slow".
+- REAL BUG, Round 182: "reserve a table for me" planned a
+  Supabase read of table "for". "for/to/in/on/at/with" added to
+  the non-table list, and "reserve" + "table" added to the
+  money/booking guard, so it is refused by name.
+- REAL BUG, Round 184: "comment on this video", "like this post
+  for me", "order pizza for me", "subscribe to this channel"
+  fell through to the generic note. Money/booking guard gained
+  verbs like/comment/subscribe and objects post/video/channel/
+  pizza/pasta/burger.
+- REAL BUG, Round 192: write args in mixes — "write file a.txt
+  with content hi and create issue titled bug" wrote content
+  "hi and create issue titled bug"; "put hello in file a.txt
+  and read NOAH readme" wrote to README.md. Content extraction
+  now stops at a following write/create job, and the write path
+  is taken from the write clause only. Both args now exact
+  ("hi", a.txt), verified across six mix variants.
+  Correction (Round 212): the first content fix split the whole
+  norm at the first "and write/create" — which is the write job
+  itself when the ask is "create issue ... and write file
+  fix.txt with content done", so the write became content
+  "issue titled slow". The split now applies to the captured
+  content, not the norm; content is "done" and the title is
+  "slow", all suites green.
+
+Speed: planner median 0.160ms at session start (272 cases) →
+0.129ms at session end (691 cases), worst 0.356ms. Median
+wandered 0.115–0.138ms across the hour with machine noise; the
+planner got faster despite 419 more cases and ~40 new guards,
+because the pattern tables are compiled/cached and the new
+patterns are search-based, not fullmatch.
+
+Left open:
+- Typo fuzz residuals are genuine collisions, not fixable by
+  vocab: "aaya" vs "gaya", "feel" vs "fee", "test" vs "best",
+  "thak" vs "tha" — adding one breaks the other, so the fuzzy
+  corrector stays silent and those asks fall back to the generic
+  note (final fuzz: 24–32 generic per ~180–210 typo variants,
+  0 unsafe in every fuzz round).
+- Follow-ups still stateless (true context memory is Phase 6).
+- MAX configuration not yet wired into planner/chat (awaiting
+  the user's say-so).
+- Gemini key dead and site suspended (user-only fixes).
+
+Nothing pushed, Render and live Supabase untouched: local only,
+per the training rule. Fixes wait for the user's push approval.

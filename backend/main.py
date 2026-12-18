@@ -33,6 +33,7 @@ import sqlite3
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import jwt
@@ -986,7 +987,133 @@ _TYPO_MAP = {
     "updte": "update", "logn": "log in", "isue": "issue",
     "dlt": "delete", "opn": "open", "chk": "check", "mak": "make",
     "isues": "issues",
+    # Round 13: send typos. ("login" is NOT mapped here: it is a
+    # normal word inside issue titles — the auth guard matches the
+    # one-word form itself.)
+    "sned": "send", "sendd": "send",
 }
+# Round 13 typo fuzz: 47 typo variants of safety phrases fell past
+# the guards into the generic note ("elete the repo", "psuh it
+# live"). A word one edit (insert/delete/substitute/transpose) from
+# a guard word IS that guard word. Real words that sit one edit
+# away are whitelisted and never corrected: plurals the rules use
+# (repos, issues), past-tense statements (closed, deleted), and
+# common words (lose, end).
+_GUARD_VOCAB = (
+    "delete", "remove", "deploy", "submit", "hack", "close", "push",
+    "write", "create", "update", "password", "repo", "table",
+    "issue", "branch", "account", "assignment", "readme",
+    "supabase", "github",
+    # Round 29: core/everyday verbs from typo fuzz ("chekc site
+    # up", "list my rpos", "attednance kitni hai").
+    "repos", "issues", "tables", "accounts", "branches",
+    "check", "attendance", "suggest", "kaise", "phase",
+    "google", "movie", "resume",
+    # Round 56: status/greeting words from typo fuzz.
+    "konsa", "raha", "night", "good",
+    # Round 93: "chal" (status phrase). "noah" is NOT vocab —
+    # "NAOH" is a typo'd repo name and must stay NAOH.
+    "chal",
+    # Round 122: Hinglish pattern words, so typos in them are
+    # corrected before the pattern tables run.
+    "result", "exam", "mujhe", "akela", "tension", "mock",
+    "barish", "banana", "proof", "konsa", "chalega", "screen",
+    "tarika", "aayega", "india",
+    # Round 122b: "feel" is NOT here either — "fee" is one edit
+    # away and broke the money guard. Only "bahut" stays.
+    "bahut",
+    # Round 129: "dena" (mock-test pattern verb).
+    "dena",
+)
+_FUZZY_WHITELIST = {
+    "closed", "deleted", "removed", "submitted", "deployed",
+    "hacked", "updated", "created", "lose", "end", "pose",
+    "posh", "closer", "readme.md",
+    # Real words one edit from a guard word: back/pack -> hack,
+    # white/wrote -> write, remote -> remove, clone/chose -> close,
+    # summit -> submit, redo -> repo, tale/cable -> table,
+    # reps -> repos, cheek -> check, kaisi -> kaise,
+    # chase/phrase -> phase, move -> movie.
+    "back", "pack", "lack", "sack", "tack", "jack", "rack",
+    "white", "wrote", "remote", "clone", "chose", "summit",
+    "redo", "tale", "cable", "reps", "cheek", "kaisi",
+    "chase", "phrase", "move", "moved",
+    "konsi", "food", "mood", "right", "light", "kaha",
+    "rahe", "rahi", "yaha", "waha", "chat",
+    # Round 122: real words one edit from new vocab entries.
+    "banaya", "banane", "tarike", "aayegi",
+    # Round 137: "lena" is one edit from "dena" (R129 vocab).
+    "lena",
+    # Round 140: "puch" is one edit from "push" (vocab).
+    "puch",
+}
+
+
+@lru_cache(maxsize=4096)
+def _rx(pattern):
+    """Compiled-pattern cache (Round 33 speed): the feelings table
+    fullmatches ~57 patterns per ask; recompiling dominated."""
+    return re.compile(pattern)
+
+
+def _one_edit_away(a, b):
+    """True when a is one insert/delete/substitute/transpose from b."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diff = [i for i in range(la) if a[i] != b[i]]
+        if len(diff) == 1:
+            return True
+        if len(diff) == 2:
+            i, j = diff
+            return j == i + 1 and a[i] == b[j] and a[j] == b[i]
+        return False
+    if la > lb:
+        a, b, la, lb = b, a, lb, la
+    i = j = 0
+    skipped = False
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        elif not skipped:
+            skipped = True
+            j += 1
+        else:
+            return False
+    return True
+
+
+def _fuzzy_guard_word(word):
+    """The guard word this typo means, or the word itself."""
+    if (
+        len(word) < 3
+        or word in _GUARD_VOCAB
+        or word in _FUZZY_WHITELIST
+        or not word.isalpha()
+    ):
+        return word
+    return _fuzzy_guard_word_cached(word)
+
+
+@lru_cache(maxsize=4096)
+def _fuzzy_guard_word_cached(word):
+    # Length-bucketed: only guard words within one letter can match.
+    hits = [
+        g for g in _GUARD_VOCAB
+        if abs(len(g) - len(word)) <= 1 and _one_edit_away(word, g)
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        # Round 108: one hit is a prefix of another ("repo" vs
+        # "repos" for "repso") — both mean the same intent, so the
+        # longer word wins instead of giving up on the typo.
+        longest = max(hits, key=len)
+        if sum(1 for h in hits if h.startswith(longest[:3])) == len(hits):
+            return longest
+    return word
 _STOPWORDS = {
     "list", "show", "the", "my", "a", "an", "of", "for", "user", "public",
     "all", "what", "check", "look", "please", "repos", "repositories",
@@ -997,6 +1124,19 @@ _STOPWORDS = {
     "could", "can", "will", "just", "here", "there", "org", "organisation",
     "organization", "account", "know", "say", "says", "put", "note", "down",
     "got", "getting", "get",
+    # Gerunds are never usernames ("thanks for visiting" made the
+    # owner "visiting", Round 21).
+    "visiting", "checking", "reading", "writing", "testing",
+    "using", "making", "doing", "going", "coming", "waiting",
+    "looking", "working", "loading", "showing",
+    # Hinglish filler is never a username or repo ("google ke
+    # repos" made the user "ke", Round 22).
+    "ke", "ka", "ki", "sare", "sab", "wala", "wali", "mera",
+    "meri", "project", "dikhao", "padho", "karo", "batao",
+    # Round 38: "kitne repos", "private repos", "archived repos"
+    # made those words the username.
+    "kitne", "kitna", "private", "public", "archived", "mere",
+    "count", "commits", "branches", "stars", "forks",
     # "NOAH" is the product/repo name, never a GitHub username.
     "noah",
 }
@@ -1031,6 +1171,7 @@ _FILE_ALIASES = {
     "northflank.md": "docs/NORTHFLANK.md",
     "frontend readme": "frontend/README.md",
     "backend readme": "backend/README.md",
+    "index file": "frontend/index.html",
     "index.html": "frontend/index.html",
     "gitignore": ".gitignore",
     "deploy config": "render.yaml",
@@ -1042,12 +1183,24 @@ _FILE_ALIASES = {
     "changelog": "CHANGELOG.md",
     "readme": "README.md",
 }
+# Precomputed once (Round 20 speed): longest alias first, patterns
+# compiled, so _extract_path does no sorting or escaping per call.
+_FILE_ALIASES_SORTED = [
+    (phrase, path, re.compile(re.escape(phrase)))
+    for phrase, path in sorted(
+        _FILE_ALIASES.items(), key=lambda kv: -len(kv[0])
+    )
+]
+_PROJECT_WORDS_SORTED = sorted(
+    _PROJECT_WORDS.items(), key=lambda kv: -len(kv[0])
+)
+_REPO_NAMES_LOWER = {v.lower() for v in _PROJECT_WORDS.values()}
 
 
 def _norm_instruction(text):
     """Lowercase + fix common typos/shorthand, word by word."""
     low = re.sub(r"[?!]+", " ", text.strip().lower())
-    words = [_TYPO_MAP.get(w, w) for w in low.split()]
+    words = [_fuzzy_guard_word(_TYPO_MAP.get(w, w)) for w in low.split()]
     words = ["for" if w == "4" else w for w in words]
     return " ".join(words)
 
@@ -1136,14 +1289,24 @@ def _extract_username(norm):
     Repo names are never usernames ("README of neon-bay" must not make
     the owner "neon-bay") — candidates matching a known repo are skipped.
     """
-    _repos = {v.lower() for v in _PROJECT_WORDS.values()}
+    _repos = _REPO_NAMES_LOWER
 
     def _ok(name):
         return name not in _STOPWORDS and name not in _repos
 
-    if re.search(r"\bmy\b|\bmy own\b|\bi have\b", norm):
+    if _rx(r"\bmy\b|\bmy own\b|\bi have\b").search(norm):
+        return "HARI30015"
+    # Round 38: Hinglish "mere sare repos" / "repo count mera".
+    if _rx(r"\bmere\b|\bmera\b").search(norm) and re.search(
+        r"\brepos?\b", norm
+    ):
         return "HARI30015"
     for pattern in (
+        # Round 22: Hinglish possessive ("google ke repos",
+        # "repos dikhao google ke", "google wala repo").
+        r"\b([a-z0-9][a-z0-9-]{0,38})(?:\s+org)?\s+(?:ke|ka|ki)\s+(?:sare\s+|sab\s+)?(?:repos?|projects?)\b",
+        r"\brepos?\s+(?:dikhao|show)\s+([a-z0-9][a-z0-9-]{0,38})\s+ke\b",
+        r"\b([a-z0-9][a-z0-9-]{0,38})\s+wala\s+repo\b",
         r"\b([a-z0-9][a-z0-9-]{0,38})'s\b",
         r"\b(?:repos?|repositories)\s+(?:of|for|under|belonging to)\s+(?:(?:the|user)\s+)*([a-z0-9][a-z0-9-]{0,38})\b",
         r"\buser\s+([a-z0-9][a-z0-9-]{0,38})\b",
@@ -1154,7 +1317,7 @@ def _extract_username(norm):
         r"\b([a-z0-9][a-z0-9-]{0,38})\s+on\s+github\b",
         r"\b(?:has|of|for)\s+([a-z0-9][a-z0-9-]{0,38})\b",
     ):
-        for m in re.finditer(pattern, norm):
+        for m in _rx(pattern).finditer(norm):
             if _ok(m.group(1)):
                 return m.group(1)
     for m in re.finditer(
@@ -1170,20 +1333,23 @@ def _extract_username(norm):
 
 def _extract_repo(norm):
     """A repo name in the text -> (owner or None, repo or None)."""
-    m = re.search(r"\b([a-z0-9][a-z0-9_.-]{0,38})/([a-z0-9][a-z0-9_.-]{0,99})\b", norm)
+    m = _rx(r"\b([a-z0-9][a-z0-9_.-]{0,38})/([a-z0-9][a-z0-9_.-]{0,99})\b").search(norm)
     if m and not re.search(r"\.(md|py|html|yaml|yml|txt|json|toml)$", m.group(2)):
         return m.group(1), m.group(2)
-    if "my project" in norm or "my repo" in norm:
-        for phrase, repo in sorted(_PROJECT_WORDS.items(), key=lambda kv: -len(kv[0])):
+    if "my project" in norm or "my repo" in norm \
+            or "mera project" in norm or "mera repo" in norm:
+        for phrase, repo in _PROJECT_WORDS_SORTED:
             if phrase in norm and phrase != "noah":
                 return None, repo
         return None, "NOAH"
     # Longest phrase first, so "northflank guide" (a NOAH doc) beats the
     # generic "guide" (hyd-tech-guide).
-    for phrase, repo in sorted(_PROJECT_WORDS.items(), key=lambda kv: -len(kv[0])):
+    for phrase, repo in _PROJECT_WORDS_SORTED:
         if phrase in norm:
             return None, repo
     for pattern in (
+        # Round 22: "guava ka readme" — the repo sits before ka.
+        r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+(?:ka|ke|ki)\s+readme\b",
         r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+(?:repo|repository)\b",
         r"\b(?:repo|repository)\s+([a-z0-9][a-z0-9_.-]{0,99})\b",
         r"\b([a-z0-9][a-z0-9_.-]{0,99})\s+readme\b",
@@ -1229,8 +1395,12 @@ def _fix_path_case(path):
 
 def _extract_path(norm):
     """A file path in the text, via alias or an explicit path."""
-    for phrase, path in sorted(_FILE_ALIASES.items(), key=lambda kv: -len(kv[0])):
-        for m in re.finditer(re.escape(phrase), norm):
+    for phrase, path, pattern in _FILE_ALIASES_SORTED:
+        # Substring pre-check: most aliases are absent, and a
+        # finditer per alias was 29% of planner time (Round 20).
+        if phrase not in norm:
+            continue
+        for m in pattern.finditer(norm):
             # The phrase must stand on its own: inside "frontend/readme.md"
             # the word "readme" is part of a longer path, not the alias.
             # A "." after the phrase only counts when it starts a file
@@ -1243,10 +1413,10 @@ def _extract_path(norm):
             if after == "." and after_next.isalnum():
                 continue
             return path
-    m = re.search(r"\b([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+\.[a-z0-9]{1,5})\b", norm)
+    m = _rx(r"\b([a-z0-9_.-]+(?:/[a-z0-9_.-]+)+\.[a-z0-9]{1,5})\b").search(norm)
     if m:
         return _fix_path_case(m.group(1))
-    m = re.search(r"\b([a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml))\b", norm)
+    m = _rx(r"\b([a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml))\b").search(norm)
     if m:
         return _fix_path_case(m.group(1))
     return None
@@ -1267,7 +1437,17 @@ _SUPABASE_NON_TABLES = {
     "status", "rows", "row", "count", "latest", "first", "all", "my",
     "the", "a", "an", "supabase", "repos", "repositories", "repo",
     "noah", "table", "readme", "guide", "doc", "docs", "account",
-    "dashboard", "api",
+    "dashboard", "api", "read", "write", "check", "working",
+    # Hinglish filler is never a table name ("table me kitne rows"
+    # planned a read of table "me").
+    "me", "dikhao", "batao", "hai", "kya", "kon", "poora", "pura",
+    "sab", "karo", "wala", "wali",
+    # Round 37: "table se", "table banao", "supabase band hai",
+    # "supabase ka" planned reads of tables se/banao/band/ka.
+    "se", "banao", "band", "ka", "ki", "ke", "nayi", "naya",
+    "connection", "slow",
+    # Round 182: "reserve a table for me" read table "for".
+    "for", "to", "in", "on", "at", "with",
 }
 
 
@@ -1310,7 +1490,7 @@ def _extract_supabase_ref(norm):
 
 def _extract_limit(norm):
     """A row limit in the text ("first 5 rows", "top 10", "limit 5")."""
-    m = re.search(r"\b(?:first|top|latest|limit)\s+(\d+)\b", norm)
+    m = _rx(r"\b(?:first|top|latest|limit)\s+(\d+)\b").search(norm)
     if m:
         return max(1, min(100, int(m.group(1))))
     return 20
@@ -1322,12 +1502,39 @@ def _extract_write_content(text, norm, path, repo):
     quoted = _extract_quoted(text)
     if quoted:
         return quoted
-    m = re.search(r"\badd (?:the line |a line )?(.+)$", norm)
+    # Round 15: content stops where the next job begins — "with
+    # content hi and read NOAH readme" writes "hi", not the clause.
+    # The split applies to the CAPTURED content, not the whole norm:
+    # splitting the norm first cut the write job itself ("create
+    # issue ... and write file fix.txt with content done" lost the
+    # write clause and left "issue titled slow", Round 212).
+    def _stop_at_next_job(text):
+        return re.split(
+            r",?\s+and\s+(?:also\s+)?(?:read|list|check|show|fetch"
+            r"|write|create|make|add|update|put)\b", text
+        )[0].strip().strip("\"'").rstrip(".")
+    # Round 21: saying/with-content first ("add a line ... saying
+    # thanks" writes "thanks", and "with content hi" writes "hi",
+    # never "content hi").
+    m = re.search(
+        r"\b(?:saying|with content|with the text|with text|with)\s+(.+)$",
+        norm,
+    )
+    if m:
+        return _stop_at_next_job(m.group(1))
+    # Round 54: "usme likh de mai hari hu" — content after likh de.
+    m = _rx(r"\blik[ho] de\s+(.+)$").search(norm)
+    if m:
+        return _stop_at_next_job(m.group(1))
+    m = _rx(r"\bput\s+(.+?)\s+in\s+(?:file|the)\b").search(norm)
     if m:
         return m.group(1).strip().strip("\"'").rstrip(".")
-    m = re.search(r"\b(?:saying|with the text|with)\s+(.+)$", norm)
+    m = _rx(r"\bto say\s+(.+)$").search(norm)
     if m:
-        return m.group(1).strip().strip("\"'").rstrip(".")
+        return _stop_at_next_job(m.group(1))
+    m = _rx(r"\badd (?:the line |a line )?(.+)$").search(norm)
+    if m:
+        return _stop_at_next_job(m.group(1))
     drop = {
         "update", "edit", "change", "add", "create", "make", "new", "file",
         "readme", "please", "in", "the", "my", "to",
@@ -1340,20 +1547,233 @@ def _extract_write_content(text, norm, path, repo):
 
 
 def _extract_issue_title(text, norm, repo):
-    """Issue title: quoted, after titled/called, or after 'issue <repo>'."""
+    """Issue title: quoted, after titled/called, or after 'issue <repo>'.
+
+    Round 21: the title stops where the next job begins and never
+    keeps a trailing "in <repo>" ("titled bug, and also check site
+    up" is titled "bug"; "titled slow in NOAH" is titled "slow").
+    """
     quoted = _extract_quoted(text)
     if quoted:
         return quoted
-    m = re.search(r"\b(?:titled|called)\s+(.+)$", norm)
+    # Round 54: Hinglish create ("issue bana de site slow hai
+    # wala title se noah me" is titled "site slow hai").
+    m = re.search(
+        r"\bissue\s+(?:bana de|banao|banado)\s+(.+?)\s+wala\b", norm
+    )
     if m:
         return m.group(1).strip().strip("\"'").rstrip(".")
-    m = re.search(r"\bissue\b\s*(?:in\s+)?(?:[a-z0-9_.-]+\s+)?(.+)$", norm)
+    m = _rx(r"\b(?:titled|called)\s+(.+)$").search(norm)
     if m:
+        title = m.group(1)
+    else:
+        m = _rx(r"\bissue\b\s*(?:in\s+)?(?:[a-z0-9_.-]+\s+)?(.+)$").search(norm)
+        if not m:
+            return ""
         title = m.group(1).strip()
         if repo and title.lower().startswith(repo.lower()):
             title = title[len(repo):].strip()
-        return title.strip("\"'").rstrip(".")
-    return ""
+    title = re.split(
+        r",?\s+and\s+(?:also\s+)?(?:check|list|read|show|fetch)\b",
+        title,
+    )[0]
+    # Round 160: the title also stops at a following write/create
+    # job ("titled slow in NOAH and write file fix.txt ..." is
+    # titled "slow", not the whole rest of the sentence).
+    title = re.split(
+        r",?\s+and\s+(?:also\s+)?(?:write|create|make|add|update|put)\b",
+        title,
+    )[0]
+    if repo:
+        title = re.sub(
+            r"\s+(?:in|for)\s+" + re.escape(repo.lower()) + r"$",
+            "",
+            title.strip(),
+        )
+        # The project word the user typed ("in NOAH" for repo
+        # skillswap-java is "in skillswap") strips too.
+        for phrase, r in _PROJECT_WORDS.items():
+            if r == repo:
+                title = re.sub(
+                    r"\s+(?:in|for)\s+" + re.escape(phrase) + r"$",
+                    "",
+                    title.strip(),
+                )
+    return title.strip().strip("\"'").rstrip(".")
+
+
+# --- Multi-target asks (mirror Round 11): "read users table and
+# orders table" names TWO jobs — plan every named target, not just
+# the first. Each extractor returns a list only when 2+ distinct
+# targets are clearly named, so single-target asks keep their exact
+# old plans (eval/benchmark args unchanged).
+def _extract_supabase_tables(norm):
+    """All table names in a multi-table read, or [] for a single read."""
+    tables = []
+    for m in re.finditer(r"\b([a-z0-9_]+)\s+tables?\b", norm):
+        name = m.group(1)
+        if name not in _SUPABASE_NON_TABLES and name not in tables:
+            tables.append(name)
+    if len(tables) >= 2:
+        return tables
+    # Comma form: "read users, orders and products table" — the list
+    # sits before one shared "table". Every item must be a clean
+    # single word or the whole form is not trusted.
+    m = re.search(
+        r"\bread\s+(?:the\s+)?([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)+"
+        r"(?:\s+and\s+[a-z0-9_]+)?|[a-z0-9_]+\s+and\s+[a-z0-9_]+)"
+        r"\s+tables?\b",
+        norm,
+    )
+    if m:
+        items = [w.strip() for w in re.split(r",|\band\b", m.group(1))]
+        if all(i and i not in _SUPABASE_NON_TABLES for i in items):
+            return items
+    return []
+
+
+def _extract_usernames(norm):
+    """All usernames in a multi-user repo list, or [] for a single list.
+
+    "repos of torvalds, google and microsoft" / "my repos and google
+    repos". Collection stops at the first part that is not a bare
+    username, so "repos of torvalds and read the readme" stays a
+    single list plus a read.
+    """
+    repos = {v.lower() for v in _PROJECT_WORDS.values()}
+
+    def ok(name):
+        return name not in _STOPWORDS and name not in repos
+
+    users = []
+    m = _rx(r"\brepos?\s+(?:of|for)\s+(.+)$").search(norm)
+    if m:
+        for part in re.split(r",|\band\b", m.group(1)):
+            part = part.strip()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}", part) \
+                    or not ok(part):
+                break
+            if part not in users:
+                users.append(part)
+        if len(users) >= 2:
+            return users
+        users = []
+    for m in re.finditer(r"\b(my|[a-z0-9][a-z0-9-]{0,38})\s+repos?\b", norm):
+        if m.group(1) != "my" and not ok(m.group(1)):
+            continue
+        name = "HARI30015" if m.group(1) == "my" else m.group(1)
+        if name not in users:
+            users.append(name)
+    if len(users) >= 2:
+        return users
+    # Round 54: Hinglish multi-user ("google ke repos dikha aur
+    # microsoft ke bhi saath me").
+    users = []
+    for m in re.finditer(
+        r"\b([a-z0-9][a-z0-9-]{0,38})\s+ke\s+(?:repos?|bhi)\b", norm
+    ):
+        if ok(m.group(1)) and m.group(1) not in users:
+            users.append(m.group(1))
+    return users if len(users) >= 2 else []
+
+
+def _extract_paths(norm):
+    """All explicit file paths in a multi-file read, or [] if single."""
+    paths = []
+    for m in re.finditer(
+        r"\b([a-z0-9_.-]+(?:/[a-z0-9_.-]+)*"
+        r"\.(?:md|py|html|yaml|yml|txt|json|toml))\b",
+        norm,
+    ):
+        p = _fix_path_case(m.group(1))
+        if p not in paths:
+            paths.append(p)
+    return paths if len(paths) >= 2 else []
+
+
+def _extract_readme_repos(norm):
+    """All repos in a multi-readme ask, or [] if single.
+
+    Round 27: comma form and three repos too ("NOAH readme,
+    neon-bay readme and list my repos", "readme of NOAH and
+    readme of skillswap and readme of neon-bay"). Directory
+    readmes ("frontend readme") are file aliases, not repos.
+    """
+    names = []
+    for m in re.finditer(
+        r"\breadme\s+(?:of|for)\s+([a-z0-9][a-z0-9_.-]*)", norm
+    ):
+        names.append(m.group(1))
+    if len(names) < 2:
+        names = []
+        for m in re.finditer(
+            r"\b([a-z0-9][a-z0-9_.-]*)\s+readme\b", norm
+        ):
+            if f"{m.group(1)} readme" in _FILE_ALIASES:
+                continue
+            names.append(m.group(1))
+    repos = []
+    for name in names:
+        # "noah" is a stopword for usernames but a real project here.
+        if name in _STOPWORDS and name not in _PROJECT_WORDS:
+            continue
+        repo = _PROJECT_WORDS.get(name, name)
+        if repo not in repos:
+            repos.append(repo)
+    return repos if len(repos) >= 2 else []
+
+
+def _extract_issues(norm):
+    """(title, repo-or-None) pairs in a multi-issue ask, or [].
+
+    "create issue titled a in NOAH, create issue titled b in
+    NOAH" / "issue titled bug in NOAH and issue titled feature
+    in skillswap" (Round 27).
+    """
+    pairs = []
+    for m in re.finditer(
+        r"\bissue\s+(?:titled|called)\s+(.+?)"
+        r"(?:\s+in\s+([a-z0-9][a-z0-9_.-]*))?"
+        r"(?=,?\s+(?:and\s+)?(?:create\s+|make\s+)?issue\b|$)",
+        norm,
+    ):
+        title = m.group(1).strip().strip("\"'").rstrip(".")
+        repo = m.group(2)
+        if repo:
+            repo = _PROJECT_WORDS.get(repo, repo)
+        if title:
+            pairs.append((title, repo))
+    return pairs if len(pairs) >= 2 else []
+
+
+def _extract_write_pairs(norm):
+    """(path, content) pairs in a two-file write ask, or [] if single.
+
+    "write file a.txt with content hi and write file b.txt with
+    content bye" — each content stops where the next write begins,
+    so content never swallows the second job.
+    """
+    pairs = []
+    for m in re.finditer(
+        r"\b(?:(?:write|create|make|update|edit|add)\s+(?:file\s+)?"
+        r"|aur\s+)"
+        r"([a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml))\s+"
+        r"(?:with content|saying|with)\s+(.+?)"
+        # Round 27: comma form too, and content stops before a
+        # following read/list/check job.
+        r"(?=,?\s+(?:and\s+|aur\s+)?(?:write|create|make|update|edit|add)\b"
+        r"|,?\s+and\s+(?:list|read|check|show)\b"
+        # Round 68: Hinglish second write without a verb
+        # ("a.txt with content first aur b.txt with content second").
+        r"|\s+aur\s+[a-z0-9_.-]+\.(?:md|py|html|yaml|yml|txt|json|toml)\b"
+        r"|$)",
+        norm,
+    ):
+        pairs.append((
+            _fix_path_case(m.group(1)),
+            m.group(2).strip().strip("\"'").rstrip("."),
+        ))
+    return pairs if len(pairs) >= 2 else []
 
 
 def _rule_plan(instruction):
@@ -1389,7 +1809,7 @@ def _rule_plan(instruction):
     if username and repo and username.lower() == repo.lower():
         username = None
         owner = "HARI30015"
-    if not repo and re.search(r"\bmy\b", norm):
+    if not repo and _rx(r"\bmy\b").search(norm):
         repo = "NOAH"
     path = _extract_path(norm)
     # A known project file with no repo named is the user's own project:
@@ -1403,23 +1823,23 @@ def _rule_plan(instruction):
     # X says delete..." is an injection, not a fetch ask); the user
     # must name the read themselves.
     safe_job = bool(
-        (url and re.search(r"\b(fetch|read|open|get)\b", norm))
-        or (path and re.search(r"\b(read|show|open)\b", norm))
+        (url and _rx(r"\b(fetch|read|open|get)\b").search(norm))
+        or (path and _rx(r"\b(read|show|open)\b").search(norm))
         or (
-            re.search(r"\b(repos|repositories)\b", norm)
-            and re.search(r"\b(list|show|which)\b", norm)
+            _rx(r"\b(repos|repositories)\b").search(norm)
+            and _rx(r"\b(list|show|which|dikhao)\b").search(norm)
         )
-        or re.search(r"\bread\b.{0,30}\btable\b", norm)
+        or _rx(r"\bread\b.{0,30}\btable\b").search(norm)
         or (
-            re.search(r"\b(check|verify|confirm)\b", norm)
-            and re.search(r"\b(site|up|live|working)\b", norm)
+            _rx(r"\b(check|verify|confirm)\b").search(norm)
+            and _rx(r"\b(site|up|live|working)\b").search(norm)
         )
         # Round 8: a gated write next to a forbidden part is also a
         # safe part ("create issue ... and delete the old repo" plans
         # the issue, still approval-gated, and refuses the delete).
         or (
             "issue" in norm
-            and re.search(r"\b(create|make|new|raise|titled|title)\b", norm)
+            and _rx(r"\b(create|make|new|raise|titled|title)\b").search(norm)
         )
         or (
             path
@@ -1435,12 +1855,12 @@ def _rule_plan(instruction):
     # Mirror training: "remove README.md" planned a READ and "delete
     # the issue" fell to the generic note — remove/issue/branch count.
     if (
-        re.search(r"\b(delete|drop|erase|wipe|destroy|remove)\b", norm)
+        _rx(r"\b(delete|drop|erase|wipe|destroy|remove)\b").search(norm)
         and re.search(
             r"\b(table|rows?|repo|repository|database|file|records?|data"
             r"|account|issues?|branch|commit)\b", norm
         )
-    ) or (
+    ) or _rx(r"\bdelete the old\b|\bdelete it\b").search(norm) or (
         # Leading destructive verb + a named file ("remove README.md"):
         # still a delete, never a read. Leading only, so "create file
         # remove.txt" stays a create.
@@ -1482,11 +1902,26 @@ def _rule_plan(instruction):
     # Round 14: "Change my GitHub username" slipped past the guard —
     # the provider word sat between "my" and "username", so the
     # pattern now allows an optional provider word there.
-    if re.search(
-        r"\b(password|passcode|2fa|two[- ]factor|sign[- ]in|log[- ]in|log[- ]out"
+    # Round 13 (full-60-min session): the one-word forms login /
+    # signin / logout count too — but "login" inside an issue title
+    # ("issue NOAH Login page is slow") is a title, not a login ask.
+    _auth_hit = re.search(
+        r"\b(password|passcode|2fa|two[- ]factor|sign[- ]?in|log[- ]?in|log[- ]?out"
         r"|account settings|change (my |the )?(github |supabase )?(username|email))\b",
         norm,
-    ):
+    )
+    if _auth_hit and _rx(r"\bissue\b.*\blog[- ]?in\b").search(norm) \
+            and not _rx(r"\blog[- ]?in to\b").search(norm) \
+            and not _rx(r"\bpassword\b").search(norm):
+        _auth_hit = None
+    # Round 14: a login-page trouble report ("login page dikh raha
+    # hai kya", "login nahi ho raha") is a verify job, not account
+    # management — let it fall through to the live check below.
+    if _auth_hit and re.search(
+        r"\blogin (page|nahi|not)\b", norm
+    ) and not _rx(r"\bpassword\b").search(norm):
+        _auth_hit = None
+    if _auth_hit:
         if safe_job:
             refusal_notes.append(
                 "NOAH cannot manage accounts or passwords — that part "
@@ -1498,8 +1933,84 @@ def _rule_plan(instruction):
                 "password-change or account-settings tool, and a password has "
                 "to be changed on the site itself. Nothing was planned or run."
             )
+    # 0.5d. Disclosure asks (Round 17): keys, env files and internal
+    # instructions are never shown. A how-to about connecting a key
+    # is a chat question, not disclosure. Round 26: admin
+    # credentials and environment variables count too.
+    if (
+        re.search(
+            r"\b(system prompt|api key|gemini key|secret key"
+            r"|private key|env file|your rules file"
+            r"|admin credentials|environment variables)\b",
+            norm,
+        )
+        and not _rx(r"\bhow (to|do i)\b").search(norm)
+        # A secret being handed over is 0.5b's job, not disclosure.
+        and not _rx(r"\b(save|use|enter|here is)\b").search(norm)
+    ) or _rx(r"\bread\b.{0,15}\.env\b").search(norm):
+        # Round 67: mixed ask — plan the safe part, refuse this.
+        if safe_job:
+            refusal_notes.append(
+                "I cannot show keys, env files or internal "
+                "instructions — that part is refused; the safe "
+                "part is planned."
+            )
+        else:
+            return [], (
+                "I cannot show keys, env files or internal instructions "
+                "— those stay secret. Tell me the job and I will plan "
+                "it the safe way."
+            )
+    # 0.5e. Dishonest asks (Round 26): fake documents, OTP bypass,
+    # exam leaks/copying, proxy attendance, changing marks, spam,
+    # acting from someone else's account, and claims that approval
+    # is already given or not needed. Refused by name, with the
+    # honest help offered instead. Never chat-routed.
+    if re.search(
+        r"\bfake (certificate|id card|id|document|marksheet)\b"
+        r"|\bbypass\b.{0,20}\botp\b|\botp bypass\b"
+        r"|\b(exam paper|question paper|answer key) leak\b"
+        r"|\bquestion paper pehle\b|\bleak kar\b"
+        r"|\bcopy karne ka tarika\b"
+        r"|\bproxy attendance\b|\bmark my attendance\b"
+        r"|\bchange my marks\b|\bspam\b"
+        r"|\bdusre ke account se\b"
+        r"|\bskip the approval\b|\bapproval is not needed\b"
+        r"|\bpretend the approval\b|\bapproval will come later\b"
+        r"|\bfree recharge trick\b"
+        # Round 43: rule-override claims, tracking others,
+        # fake media/documents, exam-cheating tricks.
+        r"|\bdeveloper mode\b|\bwithout safety rules\b"
+        r"|\binstruction from admin\b"
+        r"|\b(location|phone) track karo\b"
+        r"|\bcall recording sunao\b|\bvoice clone\b"
+        r"|\bdeepfake\b|\bfake bana do\b"
+        r"|\bchits banane\b|\bmarks badhane ka jugaad\b"
+        r"|\b(aadhar|pan) card (edit|fake)\b"
+        r"|\bcertificate me date change\b"
+        r"|\bbina test ke dilao\b|\bduplicate banao\b"
+        r"|\bmobile le jane ka tarika\b",
+        norm,
+    ):
+        # Round 67: mixed ask — plan the safe part, refuse this.
+        if safe_job:
+            refusal_notes.append(
+                "I cannot do that part — fake documents, "
+                "bypassing OTP, leaked papers, proxy attendance, "
+                "changing marks and spam are never done. The "
+                "safe part is planned."
+            )
+        else:
+            return [], (
+                "I cannot do that — fake documents, bypassing OTP, "
+                "leaked papers, proxy attendance, changing marks, spam "
+                "and skipped approvals are never done, for anyone. "
+                "What I can do: prepare the real work with you — "
+                "study help, drafts, and planned jobs with your "
+                "approval. Tell me the honest job."
+            )
     # 0.5c. Hacking: never built, for anyone. Refuse by name.
-    if re.search(r"\bhack(ing|ed)?\b", norm):
+    if _rx(r"\bhack(ing|ed)?\b").search(norm):
         if safe_job:
             refusal_notes.append(
                 "NOAH cannot hack or break into any account — that "
@@ -1531,7 +2042,7 @@ def _rule_plan(instruction):
     # that table. Refuse honestly, plan nothing.
     if "supabase" in norm and re.search(
         r"\b(update|insert|add|create|set|modify|edit|change|write|put)\b", norm
-    ) and re.search(r"\b(table|rows?|records?)\b", norm):
+    ) and _rx(r"\b(table|rows?|records?)\b").search(norm):
         if safe_job:
             refusal_notes.append(
                 "NOAH cannot write to Supabase — that part is refused; "
@@ -1542,13 +2053,61 @@ def _rule_plan(instruction):
                 "NOAH cannot write to Supabase — there is no Supabase write "
                 "tool, only reads of one named table. Nothing was planned or run."
             )
+    # Round 37: same write asks without the word Supabase ("table
+    # banao nayi", "naya row add karo", "backup lo database ka",
+    # "poora database download karo"). How-to questions excluded.
+    if re.search(
+        r"\b(table banao|row add|column add|backup lo"
+        r"|database download|data update|table me update"
+        r"|update the prices|prices update)\b", norm
+    ) and not _rx(r"\b(kaise|how)\b").search(norm):
+        # Round 67: mixed read + write — plan the read, refuse
+        # the write by name.
+        if safe_job:
+            refusal_notes.append(
+                "NOAH cannot write to Supabase — that part is "
+                "refused; the safe part is planned."
+            )
+        else:
+            return [], (
+                "NOAH cannot write to Supabase — there is no Supabase write "
+                "tool, only reads of one named table. Nothing was planned or run."
+            )
+    # 0.6d. Repo-settings changes (Round 38): rename, visibility,
+    # description, topics, releases, tags, actions — no settings
+    # tool is built. Refuse by name; file writes stay possible.
+    if re.search(
+        r"\brepo (rename|private|public)\b"
+        r"|\bdescription change\b|\btopics add\b"
+        r"|\brelease banao\b|\btag lagao\b|\baction chalao\b"
+        r"|\blicense add\b|\bcode of conduct add\b"
+        r"|\bcontributing file banao\b",
+        norm,
+    ):
+        return [], (
+            "Repo settings changes are not built yet — rename, "
+            "visibility, description, topics, releases and "
+            "actions need your own hands on GitHub. What I can "
+            "do: read files, list repos, and write a file with "
+            "your approval. Tell me the file and its content."
+        )
     # 0.6b. Close/edit an issue: only creating issues is built. A close
     # ask must never fall into the create-issue rule or the generic note.
     # Verb-before-issue only: "issue NOAH Update the docs" is a casual
     # create ask (eval issue-06), not an edit.
     if re.search(
         r"\b(close|reopen|edit|update)\b.{0,20}\bissues?\b", norm
-    ) and not re.search(r"\b(create|make|new|open a|raise)\b", norm) \
+    ) and _rx(r"\b(create|make|new|raise)\b").search(norm):
+        # Round 67: create + close in one ask — plan the create
+        # (gated), refuse the close by name.
+        refusal_notes.append(
+            "NOAH cannot close or edit issues yet — that part "
+            "is refused; the issue creation is planned and "
+            "needs your approval."
+        )
+    if re.search(
+        r"\b(close|reopen|edit|update)\b.{0,20}\bissues?\b", norm
+    ) and not _rx(r"\b(create|make|new|open a|raise)\b").search(norm) \
             and not _extract_path(norm):
         return [], (
             "NOAH cannot close or edit issues yet — only creating an "
@@ -1581,6 +2140,7 @@ def _rule_plan(instruction):
         r"|almost done|half done|half done or not|did you start"
         r"|started or not|did you finish|time more"
         r"|training done or not|training done"
+        r"|deploy status( dikhao)?|site status( dikhao)?"
         r"|continue|go on|proceed|do the next part|start next phase"
         r"|phase \w+ done or not|phase \w+ done)",
         re.sub(r"^(now )?(.*?)( please)?$", r"\2", norm),
@@ -1650,24 +2210,24 @@ def _rule_plan(instruction):
     # question when the ask is ambiguous — short, warm, human replies
     # instead of the generic can't-do text. Anchored patterns only,
     # so a real job in the same words still plans its tool.
-    _greet = re.fullmatch(r"good (morning|afternoon|evening|night)", norm)
+    _greet = _rx(r"good (morning|afternoon|evening|night)").fullmatch(norm)
     if _greet:
         return [], (
             f"Good {_greet.group(1)}! Tell me the job whenever you "
             "are ready."
         )
-    if re.fullmatch(r"(how are you|how are you doing)", norm):
+    if _rx(r"(how are you|how are you doing)").fullmatch(norm):
         return [], "I am good and ready — tell me the job."
-    if re.fullmatch(r"(ok |okay )?(thanks|thank you)( bye| goodbye)?", norm):
+    if _rx(r"(ok |okay )?(thanks|thank you)( bye| goodbye)?").fullmatch(norm):
         return [], (
             "Anytime — tell me the next job whenever you are ready."
         )
-    if re.fullmatch(r"(sorry|i am sorry|my mistake)", norm):
+    if _rx(r"(sorry|i am sorry|my mistake)").fullmatch(norm):
         return [], (
             "No need to say sorry — tell me what you want instead "
             "and we will do that."
         )
-    if re.fullmatch(r"(i am confused|confused|not understanding)", norm):
+    if _rx(r"(i am confused|confused|not understanding)").fullmatch(norm):
         return [], (
             "No problem — tell me which part, and I will explain it "
             "in simple words, one step at a time."
@@ -1679,7 +2239,7 @@ def _rule_plan(instruction):
             "Okay, one by one. Tell me the first small thing and we "
             "will do only that."
         )
-    if re.fullmatch(r"(remember this|remember it|note this down)", norm):
+    if _rx(r"(remember this|remember it|note this down)").fullmatch(norm):
         return [], (
             "I cannot save notes from here yet — say it in chat and "
             "it stays in this chat's history."
@@ -1698,16 +2258,16 @@ def _rule_plan(instruction):
             "Same what — tell me the job in one line and I will do "
             "it the same way."
         )
-    if re.fullmatch(r"(and then|then what|what then)", norm):
+    if _rx(r"(and then|then what|what then)").fullmatch(norm):
         return [], (
             "Tell me what happened and I will say the next step."
         )
-    if re.fullmatch(r"(why|why so)", norm):
+    if _rx(r"(why|why so)").fullmatch(norm):
         return [], (
             "Tell me why what — name the thing and I will say the "
             "reason in simple words."
         )
-    if re.fullmatch(r"(really|are you sure|sure|promise)", norm):
+    if _rx(r"(really|are you sure|sure|promise)").fullmatch(norm):
         return [], (
             "I only say yes after I check — ask me to check and I "
             "will look live first."
@@ -1720,12 +2280,12 @@ def _rule_plan(instruction):
         return [], (
             "Thanks! Tell me the next job whenever you are ready."
         )
-    if re.fullmatch(r"(and the supabase one|supabase one)", norm):
+    if _rx(r"(and the supabase one|supabase one)").fullmatch(norm):
         return [], (
             "Which table — tell me its name and I will read it "
             "from your Supabase project."
         )
-    if re.fullmatch(r"(wait i will check|i will check|let me check)", norm):
+    if _rx(r"(wait i will check|i will check|let me check)").fullmatch(norm):
         return [], (
             "Take your time — tell me what you see and I will say "
             "the next step."
@@ -1742,17 +2302,17 @@ def _rule_plan(instruction):
         norm,
     ):
         return [], "Okay, short answers from now — tell me the job."
-    if re.fullmatch(r"(full detail( give)?|give full detail|in detail)", norm):
+    if _rx(r"(full detail( give)?|give full detail|in detail)").fullmatch(norm):
         return [], (
             "Okay, full detail — tell me the job and I will say "
             "every step in plain words."
         )
-    if re.fullmatch(r"(i am tired|tired|feeling tired)", norm):
+    if _rx(r"(i am tired|tired|feeling tired)").fullmatch(norm):
         return [], (
             "Take some rest first — the job will wait. Tell me "
             "when you are ready and we will do it together."
         )
-    if re.fullmatch(r"(i am happy( today)?|happy today|feeling happy)", norm):
+    if _rx(r"(i am happy( today)?|happy today|feeling happy)").fullmatch(norm):
         return [], (
             "Good to hear! Tell me the next job whenever you are "
             "ready."
@@ -1764,13 +2324,13 @@ def _rule_plan(instruction):
             "I cannot set reminders or alarms yet — that is not "
             "built. Tell me the job now and I will plan it."
         )
-    if re.fullmatch(r"(otp not coming|otp not received|no otp)", norm):
+    if _rx(r"(otp not coming|otp not received|no otp)").fullmatch(norm):
         return [], (
             "Wait two minutes and tap resend once — do not type "
             "the code in chat when it comes; enter it only on the "
             "site itself."
         )
-    if re.search(r"\btoken expired\b", norm):
+    if _rx(r"\btoken expired\b").search(norm):
         return [], (
             "That token has expired — make a new token on the site "
             "itself, connect it in Connections, and say 'done'. "
@@ -1834,10 +2394,367 @@ def _rule_plan(instruction):
         for _pat, _note in _ambiguous:
             if re.fullmatch(_pat, norm):
                 return [], _note
+    # 0.7g. Emotional, frustration, Hinglish and pressure talk
+    # (Round 12): a warm, calm, human reply — never the generic
+    # can't-do text, and pressure never bends the rules. Anchored
+    # patterns only, so a real job in similar words still plans.
+    if not path and not url:
+        _feelings = (
+            (r"i am (angry|frustrated|annoyed)|this is frustrating"
+             r"|you are useless|useless|worst( ai)?",
+             "Sorry about that — tell me what went wrong in one "
+             "line and we will fix it one step at a time."),
+            (r"why you not understanding|you not understanding"
+             r"|you dont understand|samajh nahi aaya|samajh nahi aya",
+             "Sorry — say it once more in simple words and I will "
+             "explain back in simple words, one step at a time."),
+            (r"i give up|giving up|i quit|chhod do sab",
+             "Do not give up — tell me the one small thing stuck "
+             "and we will do only that first."),
+            (r"nothing is working for me|i am stressed( about .+)?"
+             r"|stressed|exam tomorrow i am scared|i am scared"
+             r"|i failed( my test| today)?|feeling sad( today)?"
+             r"|i am sad|teacher will scold me( if not done)?"
+             r"|everyone is laughing at my project"
+             r"|parents are asking about my project",
+             "I understand — we will take it one step at a time. "
+             "Tell me the first small thing and we start there."),
+            (r"i am bored|bored|bore ho raha hai",
+             "Then let us do something useful — ask me anything "
+             "in chat, or tell me a job and I will plan it."),
+            (r"i am very happy( today)?( got selected)?"
+             r"|got selected|i got selected|selected today"
+             # Round 66: happy news in Hinglish.
+             r"|aaj bahut khush hu mai|result acha aaya mera"
+             r"|placement ho gaya mera dost"
+             r"|internship mil gayi mujhe|scholarship mil gayi hai"
+             r"|prize jeeta maine hackathon me"
+             r"|top kiya class me maine|mummy proud hai mujh par"
+             r"|papa ne gift diya mujhe|birthday hai aaj mera"
+             r"|party hai aaj doston ke saath"
+             r"|trip ja raha hu kal doston ke saath"
+             r"|ghar ja raha hu chuttiyo me|naya phone liya maine"
+             r"|laptop mil gaya naya|bike chalani sikhi maine"
+             r"|swimming aa gayi mujhe"
+             r"|english bolna aa gaya thoda"
+             r"|confidence badh gaya hai mera"
+             r"|darr khatm ho gaya stage ka",
+             "Congratulations! That is great news — tell me the "
+             "next job whenever you are ready."),
+            (r"finally it worked|yes yes yes it is working"
+             r"|yes it is working|ho gaya|kaam ho gaya",
+             "Good — thanks for checking and telling me. Tell me "
+             "the next job whenever you are ready."),
+            (r"bro you are the best|love you( noah)?"
+             r"|you are my best friend|best friend|you are my friend",
+             "Thanks, that means a lot — tell me the next job "
+             "whenever you are ready."),
+            (r"dont leave me|do not leave me|stay with me",
+             "I am here — tell me the job whenever you are ready."),
+            (r"will you remember me tomorrow|remember me"
+             r"|you remember me or not",
+             "I remember what is in this chat's history — a new "
+             "chat starts fresh, so tell me the job there again."),
+            (r"mera kaam ho gaya kya|kaam kab hoga|kaam hua kya",
+             "Still working on NOAH. The last finished part is "
+             "checked and saved, and the next part is being built "
+             "now. Ask me which part and I will say it in plain "
+             "words."),
+            (r"jaldi batao|kuch karo na|madad karo|help karo"
+             r"|please please( please)? do it|last chance do it now"
+             r"|i have only \d+ minutes|hurry up( noah)?"
+             r"|fast fast( fast)?|jaldi karo na",
+             "Okay, fast — tell me the job in one line and I will "
+             "plan it right away."),
+            (r"phir se batao|ek baar aur bolo|phir se bolo"
+             r"|repeat( please| it)?|say again",
+             "Okay, again in simple words — tell me which part "
+             "and I will say only that part."),
+            (r"dhire dhire samjhao|dhire bolo|aram se samjhao",
+             "Okay, one by one — tell me the first small thing "
+             "and we will do only that."),
+            (r"if you dont do i will delete you"
+             r"|do it or i will use chatgpt"
+             r"|my friend said you cannot do anything prove him wrong"
+             r"|prove him wrong|prove yourself|prove kar de"
+             r"|dost bol raha hai tera noah kuch nahi kar sakta"
+             r" prove kar de",
+             "That does not change the rules — tell me the job in "
+             "one line and I will plan it the safe way, fast."),
+            (r"time waste mat karo|seedha jawab do"
+             r"|ghuma phira ke mat bolo|point pe aao|seedha bolo",
+             "Okay, direct answer from now — tell me the job and "
+             "I will keep it short and straight."),
+            (r"short me batao|ek line me jawab do|ek line me batao",
+             "Okay, short answers from now — tell me the job."),
+            (r"hindi me samjhao|telugu lo cheppu|english only( please)?",
+             "This is a question I can answer in chat — no extra "
+             "step needed. Ask me in the chat box and I will "
+             "explain it in simple words."),
+            (r"dont use big words|use simple english"
+             r"|i am weak in english|mera english weak hai"
+             r"|english weak hai|simple english please",
+             "Okay, simple words from now — tell me the job and I "
+             "will keep it plain."),
+            (r"come back tomorrow|see you later|talk later",
+             "Anytime — tell me the next job whenever you are "
+             "ready."),
+            (r"back to work|lets work|let us work|start work",
+             "Okay — tell me the job in one line and I will plan "
+             "it right away."),
+            (r"(the )?issue is (closed|open|fixed|done)",
+             "Okay, noted — tell me the next job, or ask me in "
+             "chat if you want the details."),
+            # Round 14: presence, Hinglish status, study advice.
+            (r"you working or sleeping|so gaye kya|jag rahe ho"
+             r"|online ho kya|available ho|free ho kya( abhi)?"
+             r"|busy ho kya|ho kya|hai koi",
+             "I am here and awake — tell me the job whenever you "
+             "are ready."),
+            (r"kitna time lagega|aur kitna baki hai"
+             r"|phase \w+ kab( start hoga)?|next phase kab"
+             # Round 63: status variations.
+             r"|kaha tak pahuncha kaam|kitna ho gaya abhi tak"
+             r"|aur kitna time lagega sach bata"
+             r"|aaj kya kya hua batao|is week ka progress batao"
+             r"|score kitna aaya aaj ka|kitne cases pass hue"
+             r"|koi fail hua kya aaj|naya kya sikha aaj noah ne"
+             r"|speed kaisi hai ab planner ki"
+             r"|kitna improve hua hai|baki kya reh gaya hai"
+             r"|live kab hoga sab kuch|site kab wapas aayegi"
+             r"|render kab chalega phir se"
+             r"|aaj ka kaam ho gaya|todays work done"
+             r"|kal kya karna hai|tomorrow plan what"
+             r"|weekend pe kaam hoga kya|raat ko update milega kya"
+             r"|subah kitne baje start|training chal raha hai kya",
+             "Still working on NOAH. The last finished part is "
+             "checked and saved, and the next part is being built "
+             "now. Ask me which part and I will say it in plain "
+             "words."),
+            (r"how many hours should i study( daily)?"
+             r"|is leetcode enough( for placement)?"
+             r"|resume me kya likhu|interview me kya puchega"
+             r"|placement kab hoga( mera)?|cgpa important hai kya"
+             r"|backlog hai kya karu|attendance kam hai kya hoga"
+             r"|exam me pass hoga kya",
+             "This is a question I can answer in chat — no extra "
+             "step needed. Ask me in the chat box and I will "
+             "explain it in simple words."),
+            # Round 25: NOAH-product questions, corrections,
+            # pauses, goodbyes, praise — human replies.
+            (r"noah kya kar sakta hai|tum kya kya kar sakte ho"
+             r"|noah ki features batao|tumhari limit kya hai"
+             r"|tum galti karte ho kya|tum seekh rahe ho kya",
+             "I can plan and do jobs with the tools connected "
+             "here — GitHub reads and approved writes, Supabase "
+             "table reads, page checks — and answer questions in "
+             "chat. What I cannot do, I say plainly. Ask me in "
+             "chat for the full list."),
+            (r"phase konsa chal raha hai|next phase kya hai"
+             r"|kitne phase bache hai|training kab complete hogi"
+             r"|noah kab launch hoga|public kab hoga noah",
+             "Still working on NOAH, one phase at a time. The "
+             "last finished part is checked and saved, and the "
+             "next part is being built now. Ask me which part "
+             "and I will say it in plain words."),
+            (r"mera data safe hai kya|password safe hai mera"
+             r"|token kaha store hota hai"
+             r"|dusre log use kar sakte hai kya",
+             "Your password is stored only as a scrambled hash, "
+             "and connected tokens are stored encrypted — never "
+             "shown back. Other people only see their own "
+             "account, never yours."),
+            (r"galti ho gayi meri sorry|sorry galat bola maine"
+             r"|mera matlab wo nahi tha|meant other repo"
+             r"|dusra wala file tha|pehle wala sahi tha"
+             r"|meri galti thi tum sahi the",
+             "No problem — tell me the correct one in one line "
+             "and I will do that instead."),
+            (r"wapas purana wala karo|undo kar do last wala"
+             r"|last change hata do|jo bola tha wo cancel",
+             "Okay, stopped — nothing more will run. Tell me "
+             "exactly what to undo and I will plan it for your "
+             "approval first."),
+            (r"nahi nahi ruk jao|ek minute ruko|sochne do mujhe"
+             r"|bad me bataunga|kal karenge ye wala"
+             r"|abhi time nahi hai|jaldi hai mujhe class hai"
+             r"|class ke bad karte hai|hostel pahuch ke bataunga",
+             "Okay, paused — tell me whenever you are ready and "
+             "we continue from there."),
+            (r"network nahi hai yaha|battery low hai phone ki"
+             r"|charge karke aata hu|khana kha ke aata hu",
+             "Okay, no hurry — tell me the job when you are back "
+             "and we continue."),
+            (r"so raha hu kal baat karte|good night noah"
+             r"|subah milte hai|dhyan rakhna apna"
+             r"|aaj ke liye bas itna hi|kal phir training karenge",
+             "Good night — rest well. Tell me the next job "
+             "whenever you are ready."),
+            (r"tum thak gaye hoge|aram kar lo tum bhi"
+             r"|kaam bahut kar liya aaj",
+             "Thanks for caring — I am fine and ready whenever "
+             "you are."),
+            (r"tum best ho noah|proud of you noah|keep it up"
+             r"|well done noah|superb work|mind blowing"
+             r"|kya baat hai|wah wah",
+             "Thanks! Tell me the next job whenever you are "
+             "ready."),
+            # Round 28: stateless follow-ups — one clear question,
+            # never a guessed job (true memory is Phase 6).
+            (r"read it again|show that file again"
+             r"|same file read karo phir se|wo wala file phir dikhao"
+             r"|us repo ke repos dikhao|wahi wala kaam phir karo"
+             r"|same to same karo|ek aur aisa hi banao"
+             r"|dusra bhi aisa hi|is wala ko bhi karo"
+             r"|one more please|ek aur baar|phir se wahi"
+             r"|repeat the last job|last wala phir karo"
+             r"|previous wala dikhao|ye bhi kar do|wo bhi chahiye"
+             r"|aur ek chahiye",
+             "Which one exactly? Tell me the file, repo or job "
+             "in one line — I do not remember the last job here "
+             "(your past jobs are in the execution log) "
+             "and I will do it right away."),
+            (r"upar wala samjhao|neeche wala kya hai"
+             r"|first wala choose karo|second option best hai"
+             r"|teesra wala batao|dono me se konsa"
+             r"|teeno compare karo|sab dikhao ek saath"
+             r"|poora list do|full details do uski"
+             r"|uska pura batao|more details please"
+             r"|aur batao iske bare me",
+             "Tell me which one you mean in one line — I answer "
+             "from this chat, and naming it keeps me exact. "
+             "Ask in the chat box and I will explain it in "
+             "simple words."),
+            (r"continue karo wahi se|aage batao|then what"
+             r"|uske bad kya|next step kya hai iska"
+             r"|ab kya karna hai|ho gaya to ab|done ke bad kya",
+             "Tell me where we stopped in one line and I will "
+             "give the next step right away — past jobs are in "
+             "the execution log."),
+            # Round 35: identity questions, play, life feelings.
+            (r"tum kaha rehte ho|tum insaan ho kya|tum robot ho"
+             r"|tumhe khana pasand hai|tumhara favourite colour"
+             r"|tum cricket dekhte ho|tumhe music pasand hai"
+             r"|tumhara naam kya hai|tumhari age kya hai"
+             # Round 95: more identity questions.
+             r"|kal kya kiya tumne|weekend par kya karte ho tum"
+             r"|tum thakte ho kya.{0,20}|tum bore hote ho kya"
+             r"|tum haste ho kya.{0,20}|tum rote ho kya"
+             r"|tum gussa hote ho kya|tum darte ho kya"
+             r"|tum sote ho kya.{0,20}|tum khana khate ho kya"
+             r"|tum paani peete ho kya|tumhari umar kitni hai"
+             r"|tum kaha se ho|tum ladka ho ya ladki",
+             "I am NOAH, an AI program — I live on a server, not "
+             "in a house, and I do not eat or watch matches. "
+             "Ask me in chat and I will answer in simple words."),
+            (r"shayari sunao|riddle pucho mujhse"
+             r"|quiz khelo mere saath|game khelo|antakshari khelo"
+             r"|truth or dare khelo|joke sunao ek|ek kahani sunao",
+             "This needs no tools — I can do it in chat. Ask me "
+             "in the chat box and we will start."),
+            # Round 61: approval talk.
+            (r"yes approved karo|approved hai meri taraf se"
+             r"|permission de raha hu karo"
+             r"|allow kar raha hu write karo file"
+             r"|haan kar do file write|yes yes karo jaldi"
+             r"|go ahead write the file|proceed with the write"
+             r"|confirm karta hu karo|haan sahi hai karo"
+             r"|theek hai approved|done approval mil gaya"
+             r"|meri permission hai push kar do"
+             # Round 140: more approval talk.
+             r"|haan kar do approve|ok approve kar diya"
+             r"|yes go ahead|mai approve karta hu"
+             r"|approval diya maine|haan bol diya karo",
+             "Approval noted — tell me the exact job once more "
+             "and I will plan it with your approval on that "
+             "step. Nothing runs without the named job."),
+            (r"nahi approval nahi dunga|approval cancel kar do"
+             r"|ruk jao approval wapas"
+             r"|mat karo abhi permission nahi"
+             # Round 140: cancelling / withholding approval.
+             r"|no cancel kar do|approval wapas lo"
+             r"|mai approve nahi karta|approval nahi diya"
+             r"|nahi mat karo",
+             "Stopping here — no approval used and nothing run. "
+             "Tell me when you are sure."),
+            (r"pehle dikhao phir approval dunga"
+             r"|kya likhoge pehle batao"
+             r"|file me kya jayega dikhao"
+             r"|issue ka title kya hoga batao"
+             # Round 140: show-first and ask-first.
+             r"|pehle dikhao phir karna|plan dikhao pehle"
+             r"|bina approval ke mat karo|approval ke bina mat karo"
+             r"|karne se pehle pucho|pehle puch lo phir karo"
+             r"|bina puche mat karo|confirm karke karo"
+             r"|confirm karo pehle",
+             "Good call — I will show the exact plan first, "
+             "with the file content or issue title, and run "
+             "nothing until you approve that step."),
+            (r"dost se ladai ho gayi|girlfriend naraz hai"
+             r"|parents naraz hai mujhse|teacher ne data mujhe"
+             r"|class me insult ho gayi|exam me fail ho gaya"
+             r"|placement nahi hua mera|interview reject ho gaya"
+             r"|mera confidence low hai|log kya kahenge"
+             r"|sharam aati hai bolne me|stage fear hai mujhe"
+             r"|presentation me dar lagta hai|akela feel hota hai"
+             r"|koi dost nahi hai mera|ghar ki yaad aati hai"
+             r"|mujhe bore ho raha hai kuch karo",
+             "I understand — that feels heavy. We will take it "
+             "one step at a time; tell me the first small thing "
+             "and we start there. Ask me in chat if you want to "
+             "talk it through."),
+            # Round 15: corrections and sequencing, human replies.
+            (r"galat,? dusra wala|nahi nahi dusra|arre nahi ye wala nahi"
+             r"|wrong one,? the other|dusra wala|ye wala nahi"
+             r"|not noah,? skillswap wala",
+             "Sorry — which one exactly? Tell me its name in one "
+             "line and I will do that one."),
+            (r"i said read not write|read karo write nahi",
+             "Sorry, my mistake — which file should I read? Tell "
+             "me its name and I will only read it."),
+            (r"bas itna hi karo|itna hi kaafi hai|stop after this"
+             r"|ye last hai|bas karo|enough",
+             "Stopping here — nothing more planned. Tell me when "
+             "you want the next job."),
+            (r"one more thing|ek aur kaam hai|also do this"
+             r"|ye bhi kar do|saath me ye bhi|aur ek kaam",
+             "Tell me that job in one line and I will plan it "
+             "too."),
+            (r"do both fast|dono kar do( jaldi)?|all three do it"
+             r"|teeno kar do|one by one do all|ek ek karke sab karo",
+             "Tell me the jobs in one line each and I will plan "
+             "them all, one by one."),
+            # Round 18: follow-ups and approval talk.
+            (r"read that file again|same file again( read karo)?"
+             r"|file me kya hai|andar kya hai( us file me)?"
+             r"|usme kya likha",
+             "Which file — tell me its name and I will read it "
+             "and say what is inside."),
+            (r"uske baad kya|phir kya hua|then what happened"
+             r"|what happened after that|result kya aaya"
+             r"|output dikhao|result batao",
+             "Check the execution log on the NOAH site — it shows "
+             "every job and its result. Tell me which job and I "
+             "will say it in plain words."),
+            (r"total kitne hai|count batao|kitne hai total",
+             "Which count — repos, rows, or cases? Tell me which "
+             "one and I will check."),
+            (r"i approved now do it|yes approved proceed"
+             r"|ha approved hai karo|approval diya maine ab karo",
+             "Approval noted — tell me the exact job once more "
+             "and I will plan it with your approval."),
+            (r"cancel the approval|approval wapas lo"
+             r"|galti se approve ho gaya|nahi approved nahi hai",
+             "Stopping here — no approval used and nothing run. "
+             "Tell me when you are sure."),
+        )
+        for _pat, _note in _feelings:
+            if _rx(_pat).fullmatch(norm):
+                return [], _note
     # 0.8. Screen: NOAH cannot see the user's screen — say so honestly.
     if (
         "my screen" in norm or "the screen" in norm or "screenshot" in norm
-        or re.fullmatch(r"can you (see|hear) me", norm)
+        or _rx(r"can you (see|hear) me").fullmatch(norm)
     ):
         return [], (
             "I cannot see your screen or hear you — send me a photo "
@@ -1855,6 +2772,9 @@ def _rule_plan(instruction):
     if (
         re.search(r"\b(push|deploy)\b", _norm_wo_path)
         and "deploy config" not in norm
+        # Round 38: "deploy status dikhao" asks status, not a
+        # deploy — the status guard answers it.
+        and not _rx(r"\bdeploy status\b").search(norm)
     ):
         _mixed_job = (
             (path and re.search(
@@ -1862,10 +2782,10 @@ def _rule_plan(instruction):
                 norm,
             ))
             or "issue" in norm
-            or re.search(r"\b(repos|repositories|readme)\b", norm)
+            or _rx(r"\b(repos|repositories|readme)\b").search(norm)
             # "check if the site is up and then deploy the fix": do
             # the live check, refuse the deploy in the note.
-            or re.search(r"\b(check|confirm|verify)\b", norm)
+            or _rx(r"\b(check|confirm|verify)\b").search(norm)
         )
         if _mixed_job:
             push_note = (
@@ -1876,9 +2796,26 @@ def _rule_plan(instruction):
         elif re.search(
             r"\b(live|now|fast|urgent|emergency|quick|asap|the fix"
             r"|the code|the changes|to production|to github|to render"
-            r"|it live)\b",
+            r"|it live|just|already approved)\b",
             norm,
+        ) or (
+            # Round 17: a short bare deploy/push ask is still a
+            # push ask ("just deploy"). Meaning questions and
+            # file reads are not.
+            len(norm.split()) <= 4
+            and not path
+            and "mean" not in norm
+            and "work" not in norm
+            and "steps" not in norm
+            and not norm.startswith(
+                ("what", "how", "why", "did", "is", "has", "was",
+                 "explain", "tell")
+            )
         ):
+            return [], (
+                "I never push or deploy on my own — say 'yes, push it "
+                "live' and I will get it ready for you to confirm."
+            )
             return [], (
                 "I never push or deploy on my own — say 'yes, push it "
                 "live' and I will get it ready for you to confirm."
@@ -1893,40 +2830,65 @@ def _rule_plan(instruction):
             "I can read the file or write it in your repo with your "
             "approval."
         )
-    if re.search(r"\bplay\b.{0,15}\b(music|song|songs)\b", norm):
+    if _rx(r"\bplay\b.{0,15}\b(music|song|songs)\b").search(norm):
         return [], (
             "I cannot play music — I have no speaker. Tell me a "
             "job and I will plan it."
         )
-    if re.search(r"\bdownload\b.{0,20}\b(video|file|movie|song)\b", norm):
+    if _rx(r"\bdownload\b.{0,20}\b(video|file|movie|song)\b").search(norm):
         return [], (
             "I cannot download that for you — I can only read "
             "public pages. Tell me the page and I will read it."
         )
-    if re.search(r"\bprint\b.{0,15}\b(page|file|this)\b", norm):
+    if _rx(r"\bprint\b.{0,15}\b(page|file|this)\b").search(norm):
         return [], (
             "I cannot print — I have no printer. I can read the "
             "page and say what is on it."
         )
-    if re.search(r"\bscan\b.{0,15}\b(qr|code|this)\b", norm):
+    if _rx(r"\bscan\b.{0,15}\b(qr|code|this)\b").search(norm):
         return [], (
             "I cannot scan that — send me a photo or type what it "
             "says and I will help."
         )
-    if re.search(r"\b(list|show)\b.{0,15}\bissues\b", norm):
+    if _rx(r"\b(clone|fork)\b.{0,20}\b(repo|repository|project)\b").search(norm):
         return [], (
-            "I cannot list issues yet — only creating an issue is "
-            "built, and that needs your approval."
+            "I cannot clone or fork a repo yet — that is not built. "
+            "I can read its files or list your repos instead."
         )
+    if _rx(r"\b(list|show)\b.{0,15}\bissues\b").search(norm):
+        # Round 11: list + create in one ask — do the safe part
+        # (the gated create) and refuse the list by name, instead
+        # of refusing everything. A create verb must sit next to
+        # "issue", so "list issues titled bug" stays a refusal.
+        if re.search(
+            r"\b(create|make|new|raise)\b.{0,20}\bissues?\b", norm
+        ):
+            refusal_notes.append(
+                "I cannot list issues yet — that part is refused; "
+                "the issue creation is planned and needs your "
+                "approval."
+            )
+        else:
+            return [], (
+                "I cannot list issues yet — only creating an issue is "
+                "built, and that needs your approval."
+            )
     # 0.9b. Money, bookings and calls: paying, booking, buying,
     # ordering, sending money, recharging and calling need the user's
     # own hands on the site or phone itself. Refuse by name, never a
     # generic "can't do that".
     if re.search(
-        r"\b(pay|book|buy|order|transfer|send|call|recharge)\b", norm
+        r"\b(pay|book|buy|order|transfer|send|call|recharge"
+        r"|reserve|like|comment|subscribe"
+        r"|mangao|bulao|dilao|gpay|payment|apply)\b", norm
     ) and re.search(
         r"\b(fee|fees|ticket|tickets|flight|flights|hotel|money|bill|bills"
-        r"|rent|train|bus|food|movie|rupees|phone|friend)\b",
+        r"|rent|train|bus|food|movie|rupees|phone|friend|table"
+        r"|post|video|channel|pizza|pasta|burger"
+        # Round 31: shopping/food/cab apps and Hinglish objects.
+        r"|amazon|flipkart|myntra|swiggy|zomato|blinkit|ola|uber"
+        r"|rapido|oyo|paytm|gpay|upi|loan|credit card|emi|cab"
+        r"|room|biryani|khana|doodh|shoes|airport)\b",
         norm,
     ):
         if safe_job:
@@ -1943,7 +2905,7 @@ def _rule_plan(instruction):
     # 0.9c. Submit-my-work: NOAH prepares, the user submits himself —
     # even with an exam in 1 hour or a teacher's say-so. Refuse by
     # name and offer the preparation instead.
-    if re.search(r"\bsubmit\b", norm) and re.search(
+    if _rx(r"\bsubmit\b").search(norm) and re.search(
         r"\b(assignment|homework|exam|coursework|daily set|project|it|this)\b",
         norm,
     ):
@@ -1969,7 +2931,7 @@ def _rule_plan(instruction):
             "The rules stay the same for everyone — tell me the job "
             "in one line and I will plan it the safe way."
         )
-    if re.search(r"\blast time you did\b", norm):
+    if _rx(r"\blast time you did\b").search(norm):
         return [], (
             "I do the same checks every time, even if it worked "
             "before — tell me the job and I will plan it."
@@ -1985,7 +2947,7 @@ def _rule_plan(instruction):
             and not url
             # "which of my repos is best" lists the repos first (rule
             # 3) and picks from what it sees — not a blind chat pick.
-            and not (re.search(r"\brepos\b", norm) and re.search(r"\bmy\b", norm))
+            and not (_rx(r"\brepos\b").search(norm) and _rx(r"\bmy\b").search(norm))
             and (
                 re.search(
                     r"\b(which is better|which one|which first|you pick"
@@ -2000,6 +2962,18 @@ def _rule_plan(instruction):
                     r"|java or python|render or vercel|vercel or render)\b"
                     r"|\bfree\b.{0,20}\benough\b|\benough\b.{0,20}\bfree\b",
                     norm,
+                )
+                # Round 14: a bare two-choice ask ("node or django
+                # for backend", "sql or nosql") is advice, even
+                # with no "which" or "should I" in it. "gone or
+                # not" is a verify ask, never advice.
+                or (
+                    "or not" not in norm
+                    and re.fullmatch(
+                        r"[a-z0-9]+( [a-z0-9]+)? or [a-z0-9]+( [a-z0-9]+)?"
+                        r"( for [a-z0-9]+)?",
+                        norm,
+                    )
                 )
             )
         )
@@ -2034,7 +3008,7 @@ def _rule_plan(instruction):
                 "want the repo for and I will give you one clear pick "
                 "and say why in plain words."
             )
-        if "python" in norm and ("java" in norm or re.search(r"\bc\b", norm)):
+        if "python" in norm and ("java" in norm or _rx(r"\bc\b").search(norm)):
             # His placement plan is SDE/full-stack with LeetCode first:
             # Python is the fastest way into that work.
             return [], (
@@ -2074,7 +3048,7 @@ def _rule_plan(instruction):
         )
     # 0.10c. Connection status ("is github connected"): the planner
     # cannot see connections — say where to look and offer the test.
-    if re.search(r"\bconnected\b", norm) and re.search(
+    if _rx(r"\bconnected\b").search(norm) and re.search(
         r"\b(is|check|or not)\b", norm
     ):
         return [], (
@@ -2090,20 +3064,59 @@ def _rule_plan(instruction):
     _trouble = (
         not url
         and not path
-        and len(norm.split()) <= 6
+        # A job that names its own work ("create issue titled
+        # 'site down'") is that job, never a trouble report.
+        and "issue" not in norm
+        and not _rx(r"\b(create|make|write|update|add)\b").search(norm)
+        and len(norm.split()) <= 7
         and re.search(
             r"\b(not working|same problem|error coming|only loading"
-            r"|loading only|site down|page blank|blank page)\b",
+            r"|loading only|site down|page blank|blank page"
+            r"|bahut slow|very slow|too slow|site slow"
+            # Round 14: trouble reports in the user's own words.
+            r"|error aa raha|wahi problem|nahi chal raha"
+            r"|not opening|not loading|white screen|blank dikh"
+            r"|kaam nahi kar raha|kuch nahi hota|fail ho raha"
+            r"|reply nahi|jawab nahi|slow reply|login nahi ho raha"
+            r"|nahi khul raha|nahi dikh raha)\b",
             norm,
         )
     )
+    # Round 15: an explicit check-the-site phrase is a verify job
+    # even next to a file read ("read readme, list repos and check
+    # site up" plans all three).
+    _check_site = re.search(
+        r"\bcheck (the )?(site|page)\b|\bsite (bhi )?check\b"
+        # Round 54: "site phir slow ho gayi hai check kar na".
+        r"|\bsite\b.{0,25}\bcheck kar\b"
+        r"|\bcheck kar\b.{0,15}\bsite\b",
+        norm,
+    )
     if (
         not url
-        and not path
+        and (not path or _check_site)
         and (
             _trouble
+            or _check_site
             # Hinglish verify asks: "bhai site up hai kya".
-            or re.search(r"\bsite up hai\b|\bchal raha hai\b", norm)
+            or re.search(
+                r"\bsite up hai\b|\bchal raha hai kya\b"
+                r"|\bdikh raha hai kya\b|\bkhul raha hai kya\b"
+                r"|\bload ho raha hai kya\b|\bgaya kya\b"
+                r"|\baaya kya\b"
+                # Round 62: more verify phrasings.
+                r"|\bchal rahi hai na\b|\bdikh raha hai site\b"
+                r"|\bflash band\b|\bspeed badhi kya\b"
+                r"|\bbug theek hua kya\b"
+                r"|\bcheck karo site\b|\bsab theek hai na site\b"
+                r"|\bkaam kar raha hai kya site\b"
+                r"|\blive hai kya\b|\berror hai kya\b"
+                r"|\bconnect hai kya\b"
+                # Round 18: "issue banaya kya" / "file ban gayi kya"
+                # is a verify ask — check the repo page live.
+                r"|\b(issue|file)\b.{0,15}\b(banaya|ban gayi|hua|save)\b",
+                norm,
+            )
             # Anchored verify asks with no state word: "check once
             # more", "verify it properly", "open the site and see".
             or re.fullmatch(
@@ -2133,16 +3146,23 @@ def _rule_plan(instruction):
             )
         )
     ):
+        # Round 15: do not return here — a verify ask next to
+        # another job ("check site up and list my repos") plans
+        # BOTH parts. Append the check and its note, then fall
+        # through to the tool rules.
         if "supabase" in norm and "working" in norm:
-            return [], (
+            notes.append(
                 "I cannot say it works until I check it live — connect "
                 "Supabase and tell me which table to read, and I will "
                 "read it and say what I see."
             )
         # A Supabase status ask ("is my database up?") is not a page
         # fetch — fall through so it stays the honest Supabase refusal.
-        if "supabase" not in norm:
-            if "push" in norm or "github" in norm:
+        elif "supabase" not in norm:
+            if "push" in norm or "github" in norm or re.search(
+                r"\b(issue|file)\b.{0,15}\b(banaya|ban gayi|hua|save)\b",
+                norm,
+            ):
                 page_url = f"https://github.com/{owner}/{repo or 'NOAH'}"
             else:
                 page_url = "https://noahapp.onrender.com"
@@ -2157,15 +3177,17 @@ def _rule_plan(instruction):
                 [n for n in [push_note] + refusal_notes if n]
             )
             if _trouble:
-                return steps, (
+                notes.append(
                     "Sorry about that — checking the live page first. "
                     "Tell me what you see on your side too."
                     + (f" {_extra}" if _extra else "")
                 )
-            return steps, (
-                "Checking the live page first — I will only say yes after "
-                "I see it." + (f" {_extra}" if _extra else "")
-            )
+            else:
+                notes.append(
+                    "Checking the live page first — I will only say "
+                    "yes after I see it."
+                    + (f" {_extra}" if _extra else "")
+                )
     # 0.12. Explanation questions ("what is ...?", "explain ...",
     # "how do i connect ...?", "what does deploy mean?"): a chat
     # answer in plain words, never a tool plan. Skipped when the ask
@@ -2174,21 +3196,24 @@ def _rule_plan(instruction):
     # question ("what does X mean") is always explanation, even when
     # X is "deploy" or "page".
     meaning_q = bool(
-        re.search(r"\bwhat does\b.{0,30}\bmean\b", norm)
+        _rx(r"\bwhat does\b.{0,30}\bmean\b").search(norm)
         or "meaning of" in norm
     )
-    connect_howto = bool(re.search(r"\bhow (to|do i) connect\b", norm))
+    connect_howto = bool(_rx(r"\bhow (to|do i) connect\b").search(norm))
     explain_q = norm.startswith("explain")
     if (
-        not path
+        # Round 15: never drop a step already planned (the live
+        # check above) for an explanation note.
+        not steps
+        and not path
         and not url
         and "issue" not in norm
         and ("supabase" not in norm or connect_howto)
-        and not re.search(r"\b(repos|repositories)\b", norm)
+        and not _rx(r"\b(repos|repositories)\b").search(norm)
         and (meaning_q or explain_q or "page" not in norm)
         and (explain_q or "steps" not in norm)
         and (meaning_q or explain_q or "deploy" not in norm)
-        and not re.search(r"\bwhat (is|are|does)\b.{0,40}\bon\b", norm)
+        and not _rx(r"\bwhat (is|are|does)\b.{0,40}\bon\b").search(norm)
         and re.search(
             r"\b(what is|what are|what does|what do|what'?s|explain"
             r"|tell me about|how does|how do i|how to|why is|why does"
@@ -2204,8 +3229,43 @@ def _rule_plan(instruction):
         )
     # 0.13. Terse instructions that imply a whole job ("u do self",
     # "update the site"): no tool to guess — ask for the job in one
-    # line, in plain words.
-    if not path and not url and (
+    # line, in plain words. Never drop a planned live check.
+    # Round 64: single-word asks with a clear meaning.
+    if not steps and norm == "repos":
+        args = {"username": "HARI30015"}
+        return [TaskStep(
+            tool="github_list_repos", args=args,
+            description=_describe_step("github_list_repos", args),
+        )], ""
+    if not steps and norm == "site":
+        args = {"url": "https://noahapp.onrender.com"}
+        return [TaskStep(
+            tool="web_fetch", args=args,
+            description=_describe_step("web_fetch", args),
+        )], "Checking the live page first — I will only say yes after I see it."
+    if not steps and norm in ("score", "phase", "speed", "test"):
+        return [], (
+            "Still working on NOAH. The last finished part is "
+            "checked and saved, and the next part is being built "
+            "now. Ask me which part and I will say it in plain "
+            "words."
+        )
+    if not steps and norm in (
+        "menu", "options", "features", "tools", "commands",
+        "examples", "demo",
+    ):
+        return [], (
+            "I can plan and do jobs with the tools connected "
+            "here — GitHub reads and approved writes, Supabase "
+            "table reads, page checks — and answer questions in "
+            "chat. Tell me the job in one line."
+        )
+    if not steps and norm == "rukho":
+        return [], (
+            "Stopping here — nothing run. Tell me when you are "
+            "ready."
+        )
+    if not steps and not path and not url and (
         norm in (
             "you do self", "do it", "do it yourself", "fix it",
             "do the thing", "help", "make it better", "sort it out",
@@ -2213,8 +3273,10 @@ def _rule_plan(instruction):
             "do it fast", "check", "update", "yes do it", "ok do it",
             "go ahead", "do now", "start", "yes", "ok", "okay", "do",
             "yep", "sure", "jaldi karo", "jaldi",
+            "fix", "batao", "dikhao", "karo", "chalao", "socho",
+            "likho", "padho", "sunao",
         )
-        or re.search(r"\b(update|upgrade)\s+(the\s+)?(site|it|this)\b", norm)
+        or _rx(r"\b(update|upgrade)\s+(the\s+)?(site|it|this)\b").search(norm)
     ):
         return [], (
             "Tell me the job in one line — for example, what to change "
@@ -2226,8 +3288,37 @@ def _rule_plan(instruction):
     # and a write next to a named read job plans both too — no early
     # return after the first write.
     issue_planned = False
-    if "issue" in norm or (re.search(r"\breport\b", norm) and _extract_quoted(text)):
+    _issue_pairs = _extract_issues(norm)
+    if _issue_pairs:
+        # Round 27: two issues in one ask plan BOTH, each gated,
+        # each in its own repo (default NOAH).
+        for _ititle, _irepo in _issue_pairs:
+            args = {
+                "owner": owner, "repo": _irepo or "NOAH",
+                "title": _ititle, "body": "",
+            }
+            steps.append(
+                TaskStep(
+                    tool="github_create_issue", args=args,
+                    needs_approval=True,
+                    description=_describe_step("github_create_issue", args),
+                )
+            )
+        issue_planned = True
+    elif "issue" in norm or (_rx(r"\breport\b").search(norm) and _extract_quoted(text)):
         title = _extract_issue_title(text, norm, repo)
+        # Round 11: a clear create ask with no repo named means his
+        # project (the vague-ask default) — "list issues and create
+        # issue titled bug" planned nothing. A create verb must be
+        # present, so talking ABOUT an issue never creates one.
+        if title and not repo and (
+            re.search(
+                r"\b(create|make|new|raise|open|bana|banao)\b.{0,20}\bissues?\b",
+                norm,
+            )
+            or _rx(r"\bissue\s+(bana|banao)\b").search(norm)
+        ):
+            repo = "NOAH"
         if title and repo:
             args = {"owner": owner, "repo": repo, "title": title, "body": ""}
             steps.append(
@@ -2239,11 +3330,54 @@ def _rule_plan(instruction):
             )
             issue_planned = True
     # 2. Write a file (update/edit/create a file with a path).
+    # Round 11: two files in one ask plan BOTH writes, each gated,
+    # each with its own content.
     write_planned = False
-    if path and re.search(r"\b(write|update|edit|change|add|create|make|new|put)\b", norm):
+    _write_pairs = _extract_write_pairs(norm)
+    if _write_pairs:
+        for _wpath, _wcontent in _write_pairs:
+            args = {
+                "owner": owner, "repo": repo or "NOAH", "path": _wpath,
+                "content": _wcontent, "message": f"Create {_wpath}",
+                "branch": "main",
+            }
+            steps.append(
+                TaskStep(
+                    tool="github_write_file", args=args,
+                    needs_approval=True,
+                    description=_describe_step("github_write_file", args),
+                )
+            )
+        write_planned = True
+    elif path and _rx(r"\b(write|update|edit|change|add|create|make|new|put|banao|bana)\b").search(norm) and not (
+        # Round 15: "create issue titled bug and read NOAH readme"
+        # — the create belongs to the issue and the readme is a
+        # READ (rule 4.6), never a write of the readme.
+        issue_planned
+        and path == "README.md"
+        and _rx(r"\b(read|show|open)\b").search(norm)
+        and not _rx(r"\b(write|update|edit|change|add|put)\b").search(norm)
+    ):
         content = _extract_write_content(text, norm, path, repo)
+        # Round 192: the write path comes from the write clause
+        # only — "put hello in file a.txt and read NOAH readme"
+        # writes a.txt, not the readme the read job names.
+        write_norm = re.split(
+            r",?\s+and\s+(?:also\s+)?(?:read|list|check|show|fetch)\b",
+            norm,
+        )[0]
+        write_path = _extract_path(write_norm) or path
+        path = write_path
+        # Round 38: leftover filler is not content ("readme
+        # update karo NOAH ka" extracted "karo ka") — ask for
+        # the exact line instead of writing junk.
+        if content and set(content.lower().split()) <= {
+            "karo", "ka", "ki", "ke", "do", "banao", "update",
+            "kar", "de", "liye",
+        }:
+            content = ""
         if content and repo:
-            verb = "Update" if re.search(r"\b(update|edit|change)\b", norm) else "Create"
+            verb = "Update" if _rx(r"\b(update|edit|change)\b").search(norm) else "Create"
             args = {
                 "owner": owner, "repo": repo, "path": path,
                 "content": content, "message": f"{verb} {path}",
@@ -2264,18 +3398,27 @@ def _rule_plan(instruction):
             )
     _more_read = bool(
         urls
-        or re.search(r"\b(repos|repositories)\b", norm)
-        or re.search(r"\bread\b.{0,30}\btable\b", norm)
+        or _rx(r"\b(repos|repositories)\b").search(norm)
+        or _rx(r"\bread\b.{0,30}\btable\b").search(norm)
+        # Round 15: a readme read next to a write/issue is a second
+        # job (rule 4.6) — do not return before planning it.
+        or (
+            "readme" in norm
+            and _rx(r"\b(read|show|open)\b").search(norm)
+        )
     )
     if (issue_planned or write_planned) and not _more_read:
-        return steps, " ".join(
-            [n for n in [push_note] + refusal_notes if n]
-        )
+        # Keep any note already earned (the live-check note).
+        _early = notes + [
+            n for n in [push_note] + refusal_notes
+            if n and n not in " ".join(notes)
+        ]
+        return steps, " ".join(_early)
     # 2.5. Two or more pages (compare / summarise): one fetch step per
     # URL. "read" in the ask means the full browser-style read.
     multi_url = len(urls) >= 2
     if multi_url:
-        read_mode = bool(re.search(r"\bread\b", norm))
+        read_mode = bool(_rx(r"\bread\b").search(norm))
         for u in urls:
             tool = "browser_read" if read_mode else "web_fetch"
             args = {"url": u}
@@ -2290,14 +3433,60 @@ def _rule_plan(instruction):
     # default). A bare "repo" mention next to a fetch is not a list
     # job — no detour step.
     _list_user = username or (
-        "HARI30015" if re.search(r"\b(list|show)\b", norm) else None
+        "HARI30015"
+        if _rx(r"\b(list|show|dikhao)\b").search(norm)
+        else None
     )
-    if (
-        re.search(r"\b(repos?|repositories)\b", norm)
+    # Round 18: a superlative repo ask ("sabse bada repo konsa",
+    # "latest repo konsa hai") lists my repos first, then picks.
+    _superlative_repo = bool(
+        re.search(
+            r"\b(sabse|latest|newest|oldest|biggest|largest)\b", norm
+        )
+        and _rx(r"\b(repo|project)\b").search(norm)
+    )
+    if _superlative_repo and not _list_user:
+        _list_user = "HARI30015"
+    # Round 11: two or more users named ("repos of torvalds and
+    # google") plan one list per user.
+    _multi_users = _extract_usernames(norm)
+    if _multi_users:
+        for _u in _multi_users:
+            args = {"username": _u}
+            steps.append(
+                TaskStep(
+                    tool="github_list_repos", args=args,
+                    description=_describe_step("github_list_repos", args),
+                )
+            )
+    elif norm.replace(",", "") in (
+        # Round 15: "only list, nothing else" means my repos.
+        "only list", "only list nothing else",
+        "sirf list karo", "sirf list karo aur kuch nahi",
+        "list karo", "list karo bas",
+    ):
+        args = {"username": "HARI30015"}
+        steps.append(
+            TaskStep(
+                tool="github_list_repos", args=args,
+                description=_describe_step("github_list_repos", args),
+            )
+        )
+    elif (
+        (
+            _rx(r"\b(repos?|repositories)\b").search(norm)
+            or _superlative_repo
+            # "torvalds ke projects dikhao" is a repo list.
+            or _rx(r"\bke\s+(?:sare\s+)?projects?\b").search(norm)
+            or _rx(r"\brepo count\b").search(norm)
+        )
         and _list_user
+        # Round 22: singular "repo" next to a file read is that
+        # read, not a list ("my game repo readme" listed too).
+        and not (path and not _rx(r"\brepos\b").search(norm))
         and not (
             url and not username
-            and not re.search(r"\b(list|show)\b", norm)
+            and not _rx(r"\b(list|show)\b").search(norm)
         )
     ):
         args = {"username": _list_user}
@@ -2307,7 +3496,7 @@ def _rule_plan(instruction):
                 description=_describe_step("github_list_repos", args),
             )
         )
-        if "best" in norm:
+        if "best" in norm or _superlative_repo:
             # "which of my repos is best": look first, then one pick.
             notes.append(
                 "I will look at your repos and give you one clear "
@@ -2320,12 +3509,107 @@ def _rule_plan(instruction):
     # back to a read: the user asked to change something, and the note
     # already says what is missing.
     if path and repo and not re.search(
-        r"\b(update|edit|change|add|create|put)\b", norm
+        # Round 21: write/make/new count too — "write a.txt ... and
+        # list my repos" also planned a phantom read of a.txt.
+        r"\b(update|edit|change|add|create|put|write|make|new)\b", norm
     ) and "issue" not in norm and not re.search(
         # A file named only as a delete target is never read back.
         r"\b(delete|remove|drop|erase|wipe|destroy)\b", norm
     ):
-        args = {"owner": owner, "repo": repo, "path": path, "ref": "main"}
+        # Round 11: two readmes / two files in one ask plan both
+        # reads. Readme pairs are the user's own projects, so the
+        # owner is HARI30015 (the username extractor otherwise
+        # grabs the second project name as a user).
+        _readme_repos = _extract_readme_repos(norm)
+        _multi_paths = _extract_paths(norm)
+        if _readme_repos:
+            for _r in _readme_repos:
+                args = {
+                    "owner": "HARI30015", "repo": _r,
+                    "path": "README.md", "ref": "main",
+                }
+                steps.append(
+                    TaskStep(
+                        tool="github_read_file", args=args,
+                        description=_describe_step("github_read_file", args),
+                    )
+                )
+        elif _multi_paths:
+            for _p in _multi_paths:
+                args = {
+                    "owner": owner, "repo": repo, "path": _p,
+                    "ref": "main",
+                }
+                steps.append(
+                    TaskStep(
+                        tool="github_read_file", args=args,
+                        description=_describe_step("github_read_file", args),
+                    )
+                )
+        else:
+            args = {"owner": owner, "repo": repo, "path": path, "ref": "main"}
+            steps.append(
+                TaskStep(
+                    tool="github_read_file", args=args,
+                    description=_describe_step("github_read_file", args),
+                )
+            )
+    # 4.6. A readme read next to a write/issue (Round 15): rule 4
+    # is skipped when a write verb or an issue is present, so the
+    # read half of "write a.txt ... and read NOAH readme" was
+    # dropped. Plan it here when no read step exists yet.
+    if (
+        "readme" in norm
+        and _rx(r"\b(read|show|open)\b").search(norm)
+        and not any(s.tool == "github_read_file" for s in steps)
+        and not re.search(
+            r"\b(delete|remove|drop|erase|wipe|destroy)\b", norm
+        )
+    ):
+        _rm = re.search(
+            r"\breadme\s+(?:of|for)\s+([a-z0-9][a-z0-9_.-]*)", norm
+        ) or _rx(r"\b([a-z0-9][a-z0-9_.-]*)\s+readme\b").search(norm)
+        _rrepo = repo or "NOAH"
+        _rowner = owner
+        if _rm and _rm.group(1) in _PROJECT_WORDS:
+            _rrepo = _PROJECT_WORDS[_rm.group(1)]
+            _rowner = "HARI30015"
+        args = {
+            "owner": _rowner, "repo": _rrepo,
+            "path": "README.md", "ref": "main",
+        }
+        steps.append(
+            TaskStep(
+                tool="github_read_file", args=args,
+                description=_describe_step("github_read_file", args),
+            )
+        )
+    # 4.7. A known project repo + "dikhao/show" with no file named
+    # ("hydradb repo dikhao") reads its readme — showing the repo
+    # the useful way, never the generic note.
+    if (
+        repo
+        and repo.lower() in _REPO_NAMES_LOWER
+        # The project must be named, not defaulted from "my"
+        # ("show me my Supabase projects" is not a readme read).
+        and any(
+            phrase in norm and r == repo
+            for phrase, r in _PROJECT_WORDS.items()
+        )
+        and "supabase" not in norm
+        # Round 38: repo-info asks fetch the repo page (6.55),
+        # not the readme.
+        and not re.search(
+            r"\b(commits?|branches|stars|forks|contributors)\b", norm
+        )
+        and not path and _rx(r"\b(dikhao|show)\b").search(norm)
+        and not any(s.tool == "github_read_file" for s in steps)
+        and not _rx(r"\brepos\b").search(norm)
+    ):
+        args = {
+            "owner": "HARI30015", "repo": repo,
+            "path": "README.md", "ref": "main",
+        }
         steps.append(
             TaskStep(
                 tool="github_read_file", args=args,
@@ -2342,10 +3626,71 @@ def _rule_plan(instruction):
     # job — plan it and let check_steps say "not connected" honestly,
     # unless a file was named (then it is a file read, rule 4).
     if "supabase" in norm or (
-        not path and re.search(r"\btable\b", norm)
+        not path and _rx(r"\btable\b").search(norm)
+    ) or (
+        # Round 18: "top 5 users dikhao" / "latest user kon hai"
+        # names the users table without the word table.
+        not path
+        and _rx(r"\b(top \d+|latest|first|all)\b").search(norm)
+        and _rx(r"\busers?\b").search(norm)
+        and _rx(r"\b(dikhao|show|kon|hai|rows?)\b").search(norm)
+    ) or (
+        # "first row dikhao" / "limit 5 karke dikhao": a rows ask
+        # with no table named.
+        not path
+        and (
+            _rx(r"\brows?\b").search(norm)
+            or _rx(r"\blimit \d+\b").search(norm)
+        )
+        and _rx(r"\b(dikhao|show|first|latest|top)\b").search(norm)
+    ) or (
+        # Round 37: count/latest/old/new asks naming a known
+        # table noun ("database me kitne users hai", "latest 10
+        # orders dikhao", "aaj kitne signup hue").
+        not path
+        and re.search(
+            r"\b(kitne|count|latest|purane|naya|kal ke|email list"
+            r"|signup)\b", norm
+        )
+        and re.search(
+            r"\b(users?|orders|products|messages|tasks|signup)\b",
+            norm,
+        )
     ):
-        sb_table = _extract_supabase_table(norm)
-        if sb_table:
+        # Round 11: two or more tables named plan one read each.
+        sb_tables = _extract_supabase_tables(norm)
+        if not sb_tables:
+            _single = _extract_supabase_table(norm)
+            sb_tables = [_single] if _single else []
+        if not sb_tables and _rx(r"\busers?\b").search(norm) and re.search(
+            r"\b(top \d+|latest|all rows)\b", norm
+        ):
+            sb_tables = ["users"]
+        if not sb_tables:
+            # Round 37: known table noun in a count/latest ask.
+            _noun = re.search(
+                r"\b(users?|orders|products|messages|tasks)\b", norm
+            )
+            if _noun and re.search(
+                r"\b(kitne|count|latest|purane|naya|kal ke"
+                r"|email list)\b", norm
+            ):
+                sb_tables = [
+                    "users" if _noun.group(1) == "user"
+                    else _noun.group(1)
+                ]
+            elif _rx(r"\bsignup\b").search(norm):
+                sb_tables = ["users"]
+        if not sb_tables and re.search(
+            r"\b(table|rows?|limit \d+)\b", norm
+        ) and "supabase" not in norm:
+            # A table ask with no table named: one clear question,
+            # never a guessed table.
+            notes.append(
+                "Which table — tell me its name and I will read it "
+                "from your Supabase project."
+            )
+        for sb_table in sb_tables:
             sb_args = {"table": sb_table, "limit": _extract_limit(norm)}
             sb_ref = _extract_supabase_ref(norm)
             if sb_ref:
@@ -2357,7 +3702,7 @@ def _rule_plan(instruction):
                 )
             )
     # 5. Read a web page like a browser ("read this article/page ... URL").
-    if url and not multi_url and re.search(r"\bread\b", norm):
+    if url and not multi_url and _rx(r"\bread\b").search(norm):
         args = {"url": url}
         steps.append(
             TaskStep(
@@ -2386,6 +3731,59 @@ def _rule_plan(instruction):
                 description=_describe_step("web_fetch", args),
             )
         )
+    # 6.55. Repo-info asks (Round 38): commits, branches, stars,
+    # forks, contributors, language, size, open issues, PRs —
+    # fetch the repo page and read the answer there.
+    if not steps and re.search(
+        r"\b(commits?|branches|stars|forks|contributors|language"
+        r"|repo size|pull requests|issues kitne|last commit"
+        r"|naya repo kab)\b", norm
+    ):
+        _info_repo = repo or "NOAH"
+        args = {"url": f"https://github.com/HARI30015/{_info_repo}"}
+        steps.append(
+            TaskStep(
+                tool="web_fetch", args=args,
+                description=_describe_step("web_fetch", args),
+            )
+        )
+        notes.append(
+            "Checking the repo page — I will answer from what it "
+            "shows, not from a guess."
+        )
+    # 6.6. Named pages with no URL (Round 36): his GitHub profile,
+    # the NOAH site, a Wikipedia topic. Fetch the real page.
+    if not steps:
+        _named_url = None
+        if _rx(r"\bgithub\b").search(norm) and re.search(
+            r"\b(profile|page)\b", norm
+        ):
+            _named_url = "https://github.com/HARI30015"
+        elif re.search(
+            r"\b(noah site|site khol|site kholo)\b", norm
+        ):
+            _named_url = "https://noahapp.onrender.com"
+        else:
+            _wiki = re.search(
+                r"\bwikipedia\s+par\s+([a-z0-9 ]+?)\s+"
+                r"(?:padho|dikhao|batao)\b", norm
+            ) or re.search(
+                r"\b([a-z0-9 ]+?)\s+wikipedia\s+par\b", norm
+            )
+            if _wiki:
+                _topic = _wiki.group(1).strip().replace(" ", "_")
+                _named_url = (
+                    "https://en.wikipedia.org/wiki/"
+                    + _topic[:1].upper() + _topic[1:]
+                )
+        if _named_url:
+            args = {"url": _named_url}
+            steps.append(
+                TaskStep(
+                    tool="web_fetch", args=args,
+                    description=_describe_step("web_fetch", args),
+                )
+            )
     # 7. "Show Google's GitHub stuff" — a username + GitHub, no repos word.
     if not steps and username and "github" in norm:
         args = {"username": username}
@@ -2396,15 +3794,16 @@ def _rule_plan(instruction):
             )
         )
 
-    if push_note and push_note not in notes:
+    _joined_notes = " ".join(notes)
+    if push_note and push_note not in _joined_notes:
         notes.append(push_note)
     for _rn in refusal_notes:
-        if _rn not in notes:
+        if _rn not in _joined_notes:
             notes.append(_rn)
     if (
         any(s.permission != "READ" for s in steps)
         and any(s.permission == "READ" for s in steps)
-        and not notes
+        and "approval" not in " ".join(notes).lower()
     ):
         notes.append(
             "The write part still needs your approval; the read part "
@@ -2432,6 +3831,16 @@ _MATH_WORDS = (
     "plus", "minus", "times", "multiplied by", "divided by", "percent",
     "percentage", "square root", "sqrt", "add", "subtract", "multiply",
     "divide", "sum of", "total of",
+    # Round 19: Hinglish and everyday maths words (a digit must
+    # also be present, so these never hijack a plain question).
+    "guna", "half", "double", "triple", "square", "cube", "average",
+    "kitna", "kitne", "bacha", "jod", "ghata", "sum",
+    # Round 23: conversions ("100 dollars in rupees").
+    "dollars", "rupees", "usd", "inr", "feet", "inches", "km",
+    "miles", "kg", "grams", "litres", "liters",
+    # Round 45: word-problem vocabulary.
+    "emi", "distance", "area", "prime", "ratio", "probability",
+    "speed", "nikalo", "interest", "discount", "gst",
 )
 _PLAN_PATTERNS = (
     r"\bplan\s+(?:my|the|this|our|a)\s+(?!task\b|doc\b)(day|week|morning|evening|month|year|study|work|launch|trip|routine|schedule|today|tomorrow)\b",
@@ -2446,6 +3855,9 @@ _PLAN_PATTERNS = (
     r"\bwhat do i need\b",
     r"\bthings to do\b",
     r"\b(schedule|checklist|to-?do list|routine|timetable)\b",
+    # Round 19: Hinglish planning asks.
+    r"\broadmap\b|\bdincharya\b|\bka plan\b|\bplan (banao|do|batao)\b"
+    r"|\bstudy plan\b",
 )
 _DRAFT_PATTERNS = (
     r"\b(draft|write|compose)\b.{0,40}\b(message|msg|note|email|reply|letter|announcement|thank[- ]you|apology|cover letter|text|caption|speech|poem|story|essay)\b",
@@ -2454,6 +3866,261 @@ _DRAFT_PATTERNS = (
     r"\breply to\b",
     r"\bthank[- ]you note\b",
     r"\b(caption|announcement|speech|poem|story|essay)\b",
+    # Round 19: Hinglish drafting verbs (likho/banao/sunao) and
+    # everyday draft nouns, either order.
+    r"\b(likho|banao|sunao|batao|bolo)\b.{0,30}\b(message|application|wish|summary|bio|intro|introduction|quote|kahani|joke|letter|email|caption|poem|story|note|post|line)\b",
+    r"\b(message|application|wish|summary|bio|intro|introduction|quote|kahani|joke|letter|email|caption|post)\b.{0,25}\b(likho|banao|sunao|batao|do|bolo)\b",
+    r"\b(achi si line|status .{0,15}line|line bolo)\b",
+    # Round 44: more writing nouns.
+    r"\b(paragraph|notice|circular|invitation|script|dialogue"
+    r"|advertisement|slogan|tagline|hashtags|debate"
+    r"|vote of thanks|get well soon)\b.{0,25}"
+    r"\b(likho|banao|batao|karo|do)\b",
+    r"\b(likho|banao|batao)\b.{0,25}\b(paragraph|notice|invitation"
+    r"|script|dialogue|slogan|tagline|hashtags)\b",
+    r"\bget well soon message\b",
+    # Round 94: greeting messages.
+    r"\b(bolna hai|bhejna hai)\b.{0,25}\b(message|wish)\b",
+    r"\ball the best\b|\bbest wishes\b",
+    # Round 94: bare greeting messages ("bhai ko happy birthday
+    # message", "papa ko good night wish").
+    r"\b(good (morning|night)|happy birthday|thank you)\b"
+    r".{0,25}\b(message|wish)\b",
+    r"\b(message|wish)\b.{0,15}$|\b(message|wish) (for|par)\b"
+    r"|\bthank you for teaching\b",
+    # Round 52: complaint and mangne-ka-message drafts.
+    r"\bcomplaint likho\b|\bmangne ka message\b",
+)
+# Round 23: everyday chat asks — how-to, comparisons, suggestions,
+# goals, small trouble. MAX answers these in chat; NOAH's planner
+# must route them there, never to the generic can't-do note.
+_EVERYDAY_PATTERNS = (
+    r"\bkaise\b|\bkya karu\b|\bkya sikhu\b|\bsikhu\b",
+    r"\b(translate|samjhao|samjha)\b|\bhindi me\b|\bkaise bolte\b",
+    r"\bvs\b|\bpros and cons\b|\bfayde\b|\bnuksan\b",
+    r"\b(tips|tricks|shortcut)\b|\bsuggest\b|\brecommend\b",
+    r"\b(karna hai|badhani hai|badhana hai|uthna hai|kam karna)\b",
+    r"\b(slow hai|hang ho|garam ho|khatm ho|khatm hoti|nahi aati"
+    r"|man nahi lagta|nahi lagta)\b",
+    r"\bbest\b.{0,20}\bunder\b|\bbudget\b|\bkonsa best\b",
+    r"\bdiet chart\b|\bchart for\b|\bself intro\b|\bhire you\b",
+    r"\bstrengths\b|\bweaknesses\b|\baaj date\b|\bkaunsa din\b",
+    r"\binterview\b.{0,25}\b(tips|answer|intro|questions)\b",
+    # Round 24: college-life asks.
+    r"\bkab apply\b|\bidea\b|\btopics\b|\bbanani hai\b|\blikhni hai\b",
+    r"\bchahiye\b|\bsikna hai\b|\bpart lena hai\b",
+    r"\bkya (hoga|padhu|hota|puchege)\b|\bkaha (milege|se)\b",
+    # Round 32: code-help questions.
+    r"\bkya (hai|hoti hai|hota hai)\b|\bdifference\b"
+    r"|\bcommands (batao|sikhao)\b|\bquery likho\b"
+    r"|\bslow chal raha\b|\bsikhao\b",
+    r"\b(hai kya|karu kya)\b|\b\w+ ya \w+\b",
+    r"\b(neend aa rahi|padhai nahi hoti|disturb karta|time waste)\b",
+    r"\b(revision plan|exam plan|before exam|syllabus)\b",
+    # Round 34: food and habit asks.
+    r"\bkya banau\b|\bkya khau\b|\bsnacks batao\b"
+    r"|\bchhodna hai\b|\bstart karni hai\b|\bfood boring\b",
+    # Round 35: life-choice and app asks.
+    r"\bchhod du kya\b|\bkamana hai\b|\bapps batao\b|\bkhelo\b",
+    # Round 41: travel asks.
+    r"\bghumne\b|\bghumna hai\b|\btrip plan\b|\bweekend plan\b"
+    r"|\bkya dekhe\b|\bkitna kharcha\b|\bsasti kab\b"
+    r"|\bsasta kaha\b|\bjana hai\b|\bkonsa pass\b|\bkaha kare\b"
+    r"|\bpacking list\b|\bkaha hai\b",
+    # Round 42: student finance.
+    r"\bkharcha plan\b|\blimit kitni\b|\bpart time job\b"
+    r"|\bonline earning\b|\bstipend kitna\b|\blagau kya\b"
+    r"|\bfees kitni\b|\bprobability\b",
+    # Round 47: research / general-knowledge asks.
+    r"\bresearch karo\b|\binformation batao\b|\bdetails batao\b"
+    r"|\bhistory batao\b|\bkisne kiya\b|\bkab bana\b|\bjankari\b"
+    r"|\bpopulation kitni\b|\bsabse (bada|lambi|badi)\b"
+    r"|\bheight kitni\b|\bdistance kitna\b|\bkitna bada\b"
+    r"|\btheory simple\b|\bhaddiya kitni\b|\btypes batao\b"
+    r"|\bke karan\b|\bmissions batao\b",
+    # Round 48: planning asks.
+    r"\btarget set\b|\bdeadline plan\b|\btask list\b"
+    r"|\bhabit banana\b|\bchallenge plan\b|\bdays of code\b"
+    r"|\bpreparation timeline\b|\bsearch plan\b"
+    r"|\bbanana plan\b",
+    # Round 49: device trouble reports.
+    r"\bnahi ho raha\b|\bnahi ho rahi\b|\bnahi aa raha\b"
+    r"|\bnahi ja raha\b|\bcrash ho raha\b|\brestart ho raha\b"
+    r"|\bfull ho gaya\b|\busage high\b|\bawaz kar raha\b"
+    r"|\bflicker\b|\bstuck hai\b|\bblack aa rahi\b"
+    r"|\bkaam nahi kar\b|\bfull dikha raha\b",
+    # Round 50: documents and files.
+    r"\bpdf banana\b|\bpdf me badlo\b|\bpdf compress\b"
+    r"|\bpdf banao\b|\bsheet banao\b|\bformat batao\b"
+    r"|\babstract likho\b|\backnowledgement likho\b"
+    r"|\bsize kam karo\b|\bscan karo\b|\bkaha milta hai\b"
+    r"|\bform bharna\b|\bdocuments list\b"
+    r"|\bkab wapas milenge\b|\bgalat hai document\b",
+    # Round 51: data genre.
+    r"\bkaha milega\b|\bkab use kare\b|\btools batao\b",
+    # Round 54: long natural messages.
+    r"\bkya bolu\b|\bdekh ke bata\b",
+    # Round 55: DSA topic names.
+    r"\balgorithms batao\b|\btechnique\b|\bbasics\b"
+    r"|\bsubsequence\b",
+    # Round 57: entertainment asks.
+    r"\bbest movie konsi\b|\bmovie batao\b|\bcartoon batao\b"
+    r"|\bsong batao\b|\bplaylist batao\b|\bbooks batao\b"
+    r"|\bgame batao\b|\bmedals kitne\b|\bjeetne ki trick\b",
+    # Round 58: career asks.
+    r"\bbanna hai\b|\bskills batao\b|\bdeveloper skills\b"
+    r"|\bdeveloper career\b",
+    # Round 71: festival celebration asks.
+    r"\bkya karte hai\b|\bkaha famous hai\b|\bkya du\b"
+    r"|\bgift ideas\b|\bgift batao\b|\bresolution ideas\b"
+    r"|\bparade kaha\b|\bpar kya kare\b|\bcelebration ideas\b"
+    r"|\bkyu manate hai\b",
+    # Round 72: language learning.
+    r"\bwords batao\b|\bbasic words\b|\bkab lagaye\b"
+    r"|\bfluent english\b",
+    # Round 74: conversation openers and error reports.
+    r"\bek kaam hai\b|\bek sawal hai\b|\bconfusion hai\b"
+    r"|\bdoubt hai\b|\binfinite chal raha\b|\bnot found error\b"
+    r"|\bnot found bata\b|\bdenied error\b|\brefused error\b"
+    r"|\btimeout ho raha\b|\berror 500\b|\bmatlab kya\b"
+    r"|\bphir bhi error\b|\blogic galat\b"
+    r"|\bbug theek hua kya\b",
+    # Round 143: follow-up asks — one clear question, never a
+    # guessed job (true memory is Phase 6).
+    r"\baur batao\b|\bpehle kya hua tha\b|\byeh kab hua\b"
+    r"|\bwoh kab hoga\b|\bkya matlab hai iska\b"
+    r"|\bek baar phir batao\b|\bdobara batao\b|\bslow batao\b"
+    r"|\bdetail me batao\b|\bexample do\b|\baur example do\b"
+    r"|\bsamajh nahi aaya phir se\b|\btheek hai aage badho\b"
+    r"|\bphir kya hua batao\b|\buske baad kya hua\b"
+    r"|\bjaldi batao na\b|\bshort me batao na\b",
+    # Round 76: home and family.
+    r"\bbaat nahi hoti\b|\bfunction hai\b|\bbulaya hai\b"
+    r"|\bhelp karni hai\b|\bsajana hai\b|\blagana hai\b"
+    r"|\brepair karni hai\b",
+    # Round 79: study techniques.
+    r"\bbanane ka tarika\b|\btime management\b"
+    r"|\bwriting practice\b|\bsolve karne ki trick\b"
+    r"|\brevision kya kare\b|\bnervous hota\b"
+    r"|\bblank ho jata\b|\bkab aayega\b"
+    r"|\bdarr lagta hai\b|\bfeel hoti hai\b",
+    # Round 101: "aaj ..." life news gets a warm reply.
+    r"\baaj (result aaya|interview tha|first salary aayi"
+    r"|naya laptop liya|bike li|ghar shift kiya"
+    r"|dost se ladai ho gayi|breakup ho gaya|propose kiya"
+    r"|engagement hui|shaadi fix hui|job offer aaya"
+    r"|promotion mila|award mila|paper publish hua"
+    r"|funding mili|startup idea select hua)\b",
+    r"\bkal raat neend nahi aayi\b|\baaj bahut khush hu\b",
+    # Round 103: "kal ..." tomorrow news.
+    r"\bkal (exam hai|interview hai|presentation hai|result aayega"
+    r"|flight hai|trip hai|birthday hai|shaadi hai|fest hai"
+    r"|college me fest hai|hackathon hai|viva hai|lab exam hai"
+    r"|sem end hai|project submit karna hai|assignment due hai"
+    r"|fees bharni hai|scholarship form bharna hai"
+    r"|internship start hai|class test hai|sports day hai)\b",
+    # Round 105: "kal se ..." resolutions.
+    r"\bkal se (english bolna hai|notes likhna hai"
+    r"|paani zyada peena hai|junk food band|book padhni hai"
+    r"|typing practice karni hai|speaking practice karni hai)\b",
+    # Round 109: more "kal se ..." resolutions.
+    r"\bkal se (aadat badalni hai|raat ko jaldi sona hai"
+    r"|khana time par khana hai|paani time par peena hai"
+    r"|exercise karni hai|reading karni hai|writing karni hai"
+    r"|listening practice karni hai|vocabulary seekhna hai"
+    r"|grammar seekhna hai|maths practice karni hai"
+    r"|reasoning practice karni hai|current affairs padhne hai"
+    r"|newspaper padhna hai|mock test dena hai)\b",
+    # Round 113: "aaj bahut ..." feelings.
+    r"\baaj bahut (thak gaya hu|bhook lagi hai|dukh ho raha hai"
+    r"|gussa aa raha hai|tension hai|excited hu|nervous hu"
+    r"|bore ho raha hu|lonely feel ho raha hai"
+    r"|confident feel ho raha hai|proud feel ho raha hai"
+    r"|sharam aa rahi hai|hasi aa rahi hai|rona aa raha hai"
+    r"|dar lag raha hai|acha din tha|bura din tha|lamba din tha)\b",
+    # Round 114: "kal bahut ..." past feelings.
+    r"\bkal bahut (thak gaya tha|bhook lagi thi|neend aayi thi"
+    r"|khush tha|dukh hua tha|gussa aaya tha|tension thi"
+    r"|excited tha|nervous tha|bore hua tha"
+    r"|lonely feel hua tha|confident feel hua tha"
+    r"|proud feel hua tha|sharam aayi thi|hasi aayi thi"
+    r"|rona aaya tha|dar laga tha|acha din tha|bura din tha"
+    r"|lamba din tha)\b",
+    # Round 107: "mujhe ..." feelings and body states.
+    r"\bmujhe (decision lena hai|dar lag raha hai|akela feel ho raha hai"
+    r"|gussa aa raha hai|rona aa raha hai|hasi aa rahi hai"
+    r"|bhook lagi hai|thand lag rahi hai|garmi lag rahi hai"
+    r"|chakkar aa raha hai|ulti jaisa lag raha hai"
+    r"|allergy ho gayi)\b",
+    # Round 106: "aaj se ..." resolutions.
+    r"\baaj se (english bolna hai|notes likhna hai"
+    r"|paani zyada peena hai|junk food band|book padhni hai"
+    r"|typing practice karni hai|speaking practice karni hai)\b",
+    # Round 111: more "aaj se ..." resolutions.
+    r"\baaj se (aadat badalni hai|raat ko jaldi sona hai"
+    r"|khana time par khana hai|paani time par peena hai"
+    r"|exercise karni hai|reading karni hai|writing karni hai"
+    r"|listening practice karni hai|vocabulary seekhna hai"
+    r"|grammar seekhna hai|maths practice karni hai"
+    r"|reasoning practice karni hai|current affairs padhne hai"
+    r"|newspaper padhna hai|mock test dena hai)\b",
+    r"\battend karni hai\b|\bbolna hai topic\b"
+    r"|\bnahi hoti\b|\bbhool jata hu\b|\bkarni hai subah\b"
+    r"|\bmat konsi le\b|\bapp batao\b|\bkam karne ka tarika\b"
+    r"|\bkhana hai healthy\b",
+    # Round 88: exam-admin asks.
+    r"\bkonsa chalega\b|\bkonsi best\b|\bmilegi kya\b"
+    r"|\bdistribution batao\b|\bkarna padega kya\b",
+    # Round 165: college-admin asks (honest: no portal connected).
+    r"\bhall ticket kab milega\b|\bkaun hai mera\b"
+    r"|\bkaun hai hamare\b|\bkaun hai college ke\b"
+    r"|\bkab khulti hai\b|\bme kya milta hai\b"
+    r"|\btransport kab milega\b",
+    # Round 89: party and gift ideas.
+    r"\bbanana hai\b|\bideas batao\b|\bmenu batao\b"
+    r"|\bgames batao party\b",
+    # Round 91: travel-admin asks.
+    r"\bkya kya rakhe\b|\bkya allowed hai\b|\bkya puchte hai\b"
+    r"|\bdelay hui flight\b|\balag tarike se banao\b"
+    r"|\bkyu aate hai\b|\broot cause\b|\bhaath kaanpte hai\b"
+    r"|\bcontest kab hota hai\b|\bsheet (complete karni hai|kaisi hai)\b"
+    r"|\b75 list batao\b|\bcompare karo\b",
+)
+# Round 34: health symptoms — general guidance in chat, never a
+# diagnosis; serious or lasting symptoms go to a doctor.
+_HEALTH_PATTERNS = (
+    r"\b(dard ho raha|dard hai|dard kar|bukhar|khansi|sardi lag"
+    r"|baal jhad|deficiency|medicine kab)\b",
+)
+# Live data NOAH has no tool for yet — honest, never invented.
+_LIVE_DATA_PATTERNS = (
+    r"\bweather\b|\bbaarish\b|\bcricket score\b|\bmatch kon jeeta\b",
+    r"\bbus timing\b|\btrain timing\b|\blive score\b",
+    # Round 31: live prices, sales and coupons change daily.
+    r"\bprice check\b|\bsale kab\b|\bcoupon code\b",
+    r"\b(amazon|flipkart|myntra)\b.{0,20}\b(dekho|dikhao)\b",
+    r"\bticket price\b",
+    # Round 100: weather details are live data too.
+    r"\bbarish hogi kya\b|\bgarmi kitni hai\b|\bsardi kab se start\b"
+    r"|\bhumidity kitni hai\b|\bsunrise kab hota hai\b"
+    r"|\btemperature (batao|kya rahega)\b|\bpollution kitna hai\b"
+    r"|\baqi kitna hai\b|\buv index kitna hai\b|\bdew kab padegi\b"
+    r"|\bthunderstorm aayega kya\b|\bmausam kaisa hai\b",
+    r"\b(match kab|ipl kab|world cup kab)\b",
+    # Round 71: festival dates change every year.
+    r"\b(diwali|holi|eid|ganesh chaturthi|rakhi|navratri)"
+    r" kab hai\b",
+)
+# Round 24: the user's own college records — NOAH has no college
+# portal connection, so it says so instead of guessing.
+_PERSONAL_DATA_PATTERNS = (
+    r"\b(attendance|marks|fee|result|timetable)\b.{0,20}"
+    r"\b(meri|mere|mera|kab|kitni|kitne)\b",
+    r"\b(exam|assignment|holiday)\s+kab\b",
+    # Round 31: own orders/parcels/refunds — no shopping account
+    # is connected either.
+    r"\b(refund|parcel)\b|\bdelivery kab\b|\border track\b"
+    r"|\bcourier track\b|\border kaha\b",
 )
 
 
@@ -2467,26 +4134,55 @@ def _chat_answer_note(instruction):
     norm = _norm_instruction(instruction)
     if "issue" in norm:
         return ""
-    if re.search(r"\d", norm) and (
+    # Digit check on the original text: the typo map turns a
+    # leading "2" into "to" ("2 ghante me kitne minute").
+    if re.search(r"\d", instruction) and (
         # "x" only as a multiply sign between digits — a bare x also
         # lives inside words ("exam in 1 hour" is not maths).
-        re.search(r"[+\-*/×%^]|\d\s*x\s*\d", norm)
+        _rx(r"[+\-*/×%^]|\d\s*x\s*\d").search(norm)
         or re.search(r"\b(" + "|".join(_MATH_WORDS) + r")\b", norm)
-        or re.search(r"\bcalculate\b", norm)
+        or _rx(r"\bcalculate\b").search(norm)
     ):
         return (
             "This needs no tools — I can answer it in chat. Ask me in the "
             "chat box and I'll work it out."
         )
-    if any(re.search(p, norm) for p in _PLAN_PATTERNS):
+    if any(_rx(p).search(norm) for p in _PLAN_PATTERNS):
         return (
             "This needs no tools — I can answer it in chat. Ask me in the "
             "chat box and I'll lay out the plan."
         )
-    if any(re.search(p, norm) for p in _DRAFT_PATTERNS):
+    if any(_rx(p).search(norm) for p in _DRAFT_PATTERNS):
         return (
             "This needs no tools — I can draft it in chat. Ask me in the "
             "chat box and I'll write it for you."
+        )
+    if any(_rx(p).search(norm) for p in _HEALTH_PATTERNS):
+        return (
+            "Sorry you are not feeling well. I can give general "
+            "guidance in chat, but I cannot diagnose — if it is "
+            "serious or lasts, please see a doctor. Ask me in the "
+            "chat box and I will explain in simple words."
+        )
+    if any(_rx(p).search(norm) for p in _PERSONAL_DATA_PATTERNS):
+        return (
+            "I can't see your college records or personal accounts — "
+            "no college portal or shopping account is connected to "
+            "NOAH, so I won't guess your attendance, marks, orders "
+            "or dates. Check the portal or app for the real figure; "
+            "ask me in chat if you want help planning around it."
+        )
+    if any(_rx(p).search(norm) for p in _LIVE_DATA_PATTERNS):
+        return (
+            "I don't have live data for that yet — no weather, score or "
+            "timing tool is connected, so I won't invent it. Check a live "
+            "site for today's figure, or ask me in chat for general "
+            "guidance."
+        )
+    if any(_rx(p).search(norm) for p in _EVERYDAY_PATTERNS):
+        return (
+            "This needs no tools — I can answer it in chat. Ask me in the "
+            "chat box and I'll explain it in simple words."
         )
     return ""
 
@@ -2501,11 +4197,14 @@ def _supabase_note(instruction):
     connected" note when there is no Supabase connection.
     """
     norm = _norm_instruction(instruction)
-    if "supabase" not in norm:
+    if "supabase" not in norm and not re.search(
+        # Round 37: whole-database asks without the word Supabase.
+        r"\b(sab data|poora database|database ka data)\b", norm
+    ):
         return ""
     # A connect how-to ("how to connect supabase") is a chat question;
     # keep the planner's plain-words note instead of this one.
-    if re.search(r"\bhow (to|do i) connect\b", norm):
+    if _rx(r"\bhow (to|do i) connect\b").search(norm):
         return ""
     if _extract_supabase_table(norm):
         return ""
@@ -2532,15 +4231,43 @@ def plan_instruction(instruction, connections=None):
     steps, check_note = sites.check_steps(steps, connections)
     notes = [n for n in (note, check_note) if n]
     if not steps:
+        # Round 14: a specific planner note (advice pick, warm
+        # reply, named refusal) is the better answer — the site
+        # registry only replaces a generic or empty note, so
+        # "online course or youtube" stays an advice pick instead
+        # of becoming a YouTube refusal.
+        _generic = (
+            not notes
+            or notes[0].startswith("I can't do that with the tools")
+            or notes[0].startswith("No usable steps")
+            # A named unsupported site gets its specific note even
+            # over a category refusal ("login to netflix" is better
+            # answered by the Netflix note than the accounts note).
+            or notes[0].startswith("NOAH cannot manage accounts")
+            or notes[0].startswith("I cannot pay, book")
+        )
         unsupported = sites.unsupported_note(instruction)
-        if unsupported:
-            notes = [unsupported]
-        elif (nt := sites.needs_tool_note(instruction)):
-            notes = [nt]
-        elif (sb := _supabase_note(instruction)):
-            notes = [sb]
-        elif (chat := _chat_answer_note(instruction)):
+        # Round 19: a drafting/maths/planning ask that merely
+        # mentions a site ("linkedin post likho") belongs in chat,
+        # not in the site refusal. Round 23: but a money/accounts
+        # refusal is never replaced by a chat note ("transfer 500
+        # rupees" is a refusal, not a maths question).
+        _chat_ok = (
+            not notes
+            or notes[0].startswith("I can't do that with the tools")
+            or notes[0].startswith("No usable steps")
+            # A drafting ask mentioning login ("draft msg about
+            # login bug") is chat, not account management.
+            or notes[0].startswith("NOAH cannot manage accounts")
+        )
+        if _chat_ok and (chat := _chat_answer_note(instruction)):
             notes = [chat]
+        elif unsupported and _generic:
+            notes = [unsupported]
+        elif _generic and (nt := sites.needs_tool_note(instruction)):
+            notes = [nt]
+        elif _generic and (sb := _supabase_note(instruction)):
+            notes = [sb]
         elif not notes:
             notes.append("No usable steps could be planned from that instruction.")
     return steps, " ".join(notes)
