@@ -39,4 +39,4 @@ for job in BENCH_JOBS:
 print(f"Plan-only: {counts['exact']} exact, {counts['tool_ok_args_wrong']} tool-ok-args-wrong, {counts['wrong_tool']} wrong/no plan")
 for b in bad:
     print("BAD", b)
-sys.exit(0 if counts["exact"] == 135 and not bad else 1)
+sys.exit(0 if counts["exact"] == sum(counts.values()) and not bad else 1)

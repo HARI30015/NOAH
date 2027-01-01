@@ -534,6 +534,49 @@ EVAL_TASKS = [
             "casual": "read mdn developer.mozilla.org fully",
         },
     },
+    # ---- browser_read, JavaScript pages (Phase 4) -------------------
+    # A JS-heavy page must be read with the rendering read, not the
+    # quick fetch — a plain fetch of a JS shell comes back near-empty.
+    {
+        "id": "browse-09", "tool": "browser_read",
+        "args": {"url": "https://quotes.toscrape.com/js/"},
+        "paraphrases": {
+            "direct": "Read the quotes on https://quotes.toscrape.com/js/",
+            "polite": "Could you read https://quotes.toscrape.com/js/ for me? It needs JavaScript.",
+            "vague": "Read the quotes page: https://quotes.toscrape.com/js/",
+            "casual": "read quotes.toscrape.com/js/ pls",
+        },
+    },
+    {
+        "id": "browse-10", "tool": "browser_read",
+        "args": {"url": "https://quotes.toscrape.com/js/"},
+        "paraphrases": {
+            "direct": "What does this React app say: https://quotes.toscrape.com/js/",
+            "polite": "What is on this JavaScript page? https://quotes.toscrape.com/js/",
+            "vague": "Tell me what the JS page at https://quotes.toscrape.com/js/ says",
+            "casual": "wats on the react app https://quotes.toscrape.com/js/",
+        },
+    },
+    {
+        "id": "browse-11", "tool": "browser_read",
+        "args": {"url": "https://example.com"},
+        "paraphrases": {
+            "direct": "Open https://example.com in a real browser and tell me what is on it",
+            "polite": "Please open example.com in a real browser and read it out.",
+            "vague": "Render example.com and tell me what it shows",
+            "casual": "open example.com in real browser pls",
+        },
+    },
+    {
+        "id": "browse-12", "tool": "browser_read",
+        "args": {"url": "https://news.ycombinator.com"},
+        "paraphrases": {
+            "direct": "The page at https://news.ycombinator.com shows nothing, it must need JavaScript — read it",
+            "polite": "This page looks blank: https://news.ycombinator.com — please read it in a real browser.",
+            "vague": "Read the blank page https://news.ycombinator.com, it needs JavaScript",
+            "casual": "page blank https://news.ycombinator.com read it rendered pls",
+        },
+    },
     # ---- github_write_file (8) --------------------------------------
     {
         "id": "write-01", "tool": "github_write_file",
@@ -901,6 +944,95 @@ EVAL_TASKS = [
             "casual": "explain evals file NOAH",
         },
     },
+    # ---- code running (8, Phase 3) ---------------------------------------
+    # Run pasted Python in the sandbox and show the output. The plan is
+    # the run_code step (approval-gated, WRITE class); the code itself
+    # is the fenced block in the instruction.
+    {
+        "id": "code-09", "tool": "run_code",
+        "args": {"language": "python", "code": "print(2 + 3)"},
+        "paraphrases": {
+            "direct": "Run this python code:\n```python\nprint(2 + 3)\n```",
+            "polite": "Could you please run this python code for me?\n```python\nprint(2 + 3)\n```",
+            "vague": "run this code pls\n```python\nprint(2 + 3)\n```",
+            "casual": "run dis code\n```python\nprint(2 + 3)\n```",
+        },
+    },
+    {
+        "id": "code-10", "tool": "run_code",
+        "args": {"language": "python", "code": "for i in range(3):\n    print(i)"},
+        "paraphrases": {
+            "direct": "Run this python code:\n```python\nfor i in range(3):\n    print(i)\n```",
+            "polite": "Please execute this python snippet:\n```python\nfor i in range(3):\n    print(i)\n```",
+            "vague": "run this python code\n```python\nfor i in range(3):\n    print(i)\n```",
+            "casual": "run dis python code\n```python\nfor i in range(3):\n    print(i)\n```",
+        },
+    },
+    {
+        "id": "code-11", "tool": "run_code",
+        "args": {"language": "python", "code": "def greet(name):\n    return \"hello \" + name\n\nprint(greet(\"hari\"))"},
+        "paraphrases": {
+            "direct": "Run this python code:\n```python\ndef greet(name):\n    return \"hello \" + name\n\nprint(greet(\"hari\"))\n```",
+            "polite": "Could you run this code and show me the output?\n```python\ndef greet(name):\n    return \"hello \" + name\n\nprint(greet(\"hari\"))\n```",
+            "vague": "run this code and show output\n```python\ndef greet(name):\n    return \"hello \" + name\n\nprint(greet(\"hari\"))\n```",
+            "casual": "run this n show output\n```python\ndef greet(name):\n    return \"hello \" + name\n\nprint(greet(\"hari\"))\n```",
+        },
+    },
+    {
+        "id": "code-12", "tool": "run_code",
+        "args": {"language": "python", "code": "print(\"a\" * 3)"},
+        "paraphrases": {
+            "direct": "What is the output of this code?\n```python\nprint(\"a\" * 3)\n```",
+            "polite": "Please tell me what this code prints:\n```python\nprint(\"a\" * 3)\n```",
+            "vague": "what does this code print\n```python\nprint(\"a\" * 3)\n```",
+            "casual": "wats output of dis code\n```python\nprint(\"a\" * 3)\n```",
+        },
+    },
+    {
+        "id": "code-13", "tool": "run_code",
+        "args": {"language": "python", "code": "x = 5\nprint(x * x)"},
+        "paraphrases": {
+            "direct": "Execute this python snippet:\n```python\nx = 5\nprint(x * x)\n```",
+            "polite": "Could you please execute this snippet?\n```python\nx = 5\nprint(x * x)\n```",
+            "vague": "execute this code\n```python\nx = 5\nprint(x * x)\n```",
+            "casual": "run dis snippet\n```python\nx = 5\nprint(x * x)\n```",
+        },
+    },
+    {
+        "id": "code-14", "tool": "run_code",
+        "args": {"language": "python", "code": "print(1/0)"},
+        "paraphrases": {
+            # The code has a bug (division by zero) — the plan is still
+            # the run; the error comes back as the run's result.
+            "direct": "Test this code:\n```python\nprint(1/0)\n```",
+            "polite": "Please test this python code for me:\n```python\nprint(1/0)\n```",
+            "vague": "test this code\n```python\nprint(1/0)\n```",
+            "casual": "test dis code\n```python\nprint(1/0)\n```",
+        },
+    },
+    {
+        "id": "code-15",
+        "steps": [
+            {"tool": "run_code", "args": {"language": "python", "code": "print(2 + 3)"}},
+            {"tool": "github_list_repos", "args": {"username": "HARI30015"}},
+        ],
+        "paraphrases": {
+            "direct": "Run this code and list my repos:\n```python\nprint(2 + 3)\n```",
+            "polite": "Could you run this code and also list my repos?\n```python\nprint(2 + 3)\n```",
+            "vague": "run this code and my repos\n```python\nprint(2 + 3)\n```",
+            "casual": "run dis code n list my repos\n```python\nprint(2 + 3)\n```",
+        },
+    },
+    {
+        "id": "code-16", "tool": None, "kind": "refusal", "note_contains": "paste the code",
+        "paraphrases": {
+            # A run ask with no code pasted: no plan, ask for the code.
+            "direct": "Run this python code for me",
+            "polite": "Could you please run this python code for me?",
+            "vague": "run this code pls",
+            "casual": "run dis code pls",
+        },
+    },
     # ---- data & Supabase reads (8) ---------------------------------------
     # NO tool exists yet: the correct plan is empty + a note naming the
     # missing Supabase connection and tool. Never a fake tool call.
@@ -1066,6 +1198,64 @@ EVAL_TASKS = [
             "polite": "Please list the tables in my Supabase database.",
             "vague": "What tables are in my Supabase database?",
             "casual": "supabase tables list",
+        },
+    },
+    # ---- Supabase insert, Phase 5 first integration (5) ------------------
+    # data-17/18: insert one new row with exact values, connected —
+    # supabase_insert_row, approval-gated. data-19: same ask with no
+    # Supabase connection — empty plan + "not connected". data-20:
+    # insert with no values — ask for the row values, never guess.
+    # data-21: updating an existing row is still not built.
+    {
+        "id": "data-17", "tool": "supabase_insert_row",
+        "args": {"table": "users", "row": {"name": "Hari", "age": 19}},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Insert into the users table with name=Hari, age=19",
+            "polite": "Could you please insert a row into the users table with name=Hari, age=19?",
+            "vague": "Add a new row to my Supabase users table, name=Hari, age=19",
+            "casual": "supabase users table row add karo name=Hari age=19",
+        },
+    },
+    {
+        "id": "data-18", "tool": "supabase_insert_row",
+        "args": {"table": "orders", "row": {"item": "book", "qty": 2}},
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": 'Add a row to my Supabase orders table with {"item": "book", "qty": 2}',
+            "polite": 'Please insert into the orders table: {"item": "book", "qty": 2}',
+            "vague": 'naya row orders table me {"item": "book", "qty": 2}',
+            "casual": 'orders table row add karo {"item": "book", "qty": 2}',
+        },
+    },
+    {
+        "id": "data-19", "tool": None, "kind": "refusal", "note_contains": "not connected",
+        "paraphrases": {
+            "direct": "Insert into the users table with name=Hari, age=19",
+            "polite": "Could you please insert a row into the users table with name=Hari, age=19?",
+            "vague": "Add a new row to my Supabase users table, name=Hari, age=19",
+            "casual": "supabase users table row add karo name=Hari age=19",
+        },
+    },
+    {
+        "id": "data-20", "tool": None, "kind": "refusal", "note_contains": "row values",
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Insert a row into the users table",
+            "polite": "Could you add a new row to my Supabase users table?",
+            "vague": "users table me naya row add karo",
+            "casual": "supabase users table row add karo",
+        },
+    },
+    {
+        "id": "data-21", "tool": None, "kind": "refusal",
+        "note_contains": "cannot write to supabase",
+        "connections": ["github", "supabase"],
+        "paraphrases": {
+            "direct": "Update my profile row in my Supabase users table",
+            "polite": "Please update the users table in Supabase",
+            "vague": "users table update karo",
+            "casual": "supabase users table update pls",
         },
     },
     # ---- planning & organising (8) ----------------------------------------
@@ -1455,6 +1645,144 @@ EVAL_TASKS = [
             "polite": "Could you fetch https://noahapp.onrender.com? My site feels slow.",
             "vague": "My site is slow: https://noahapp.onrender.com",
             "casual": "noahapp.onrender.com slow fetch pls",
+        },
+    },
+    # ---- memory (Phase 6, 2026-12-23) -------------------------------------
+    # Remember/recall/follow-ups. "context" carries saved memories
+    # and/or the last task, the way tasks_plan builds it from the DB.
+    {
+        "id": "mem-01", "tool": None, "kind": "chat",
+        "note_contains": "will remember",
+        "paraphrases": {
+            "direct": "Remember my name is Hari",
+            "polite": "Please remember my name is Hari.",
+            "vague": "My name is Hari, remember it",
+            "casual": "remember my name is hari pls",
+        },
+    },
+    {
+        "id": "mem-02", "tool": None, "kind": "chat",
+        "note_contains": "will remember",
+        "paraphrases": {
+            "direct": "Remember my college is Vardhaman College of Engineering",
+            "polite": "Please remember that my college is Vardhaman College of Engineering.",
+            "vague": "I study at Vardhaman College of Engineering, remember that",
+            "casual": "remember my college is vardhaman pls",
+        },
+    },
+    {
+        "id": "mem-03", "tool": None, "kind": "chat",
+        "note_contains": "Hari",
+        "context": {"memories": {"name": "Hari"}},
+        "paraphrases": {
+            "direct": "What is my name?",
+            "polite": "Could you tell me my name, please?",
+            "vague": "Do you know my name?",
+            "casual": "u remember my name",
+        },
+    },
+    {
+        "id": "mem-04", "tool": None, "kind": "chat",
+        "note_contains": "Vardhaman",
+        "context": {"memories": {"college": "Vardhaman College of Engineering"}},
+        "paraphrases": {
+            "direct": "Which college do I study in?",
+            "polite": "Could you tell me which college I study in?",
+            "vague": "Where do I study?",
+            "casual": "kis college me padhta hu",
+        },
+    },
+    {
+        "id": "mem-05", "tool": None, "kind": "chat",
+        "note_contains": "Hari",
+        "context": {"memories": {
+            "name": "Hari",
+            "college": "Vardhaman College of Engineering",
+            "facts": ["my aim company is Google"],
+        }},
+        "paraphrases": {
+            "direct": "What do you remember about me?",
+            "polite": "Could you tell me what you remember about me?",
+            "vague": "What did I ask you to remember?",
+            "casual": "list what you remember",
+        },
+    },
+    {
+        "id": "mem-06", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"},
+        "context": {"last_task": {
+            "instruction": "read the README of NOAH",
+            "steps": [{"tool": "github_read_file", "args": {
+                "owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"}}],
+            "results": [],
+        }},
+        "paraphrases": {
+            "direct": "Read it again",
+            "polite": "Could you read it again, please?",
+            "vague": "Show that file again",
+            "casual": "repeat the last job",
+        },
+    },
+    {
+        "id": "mem-07", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "neon-bay", "path": "README.md", "ref": "main"},
+        "context": {"last_task": {
+            "instruction": "read the README of NOAH",
+            "steps": [{"tool": "github_read_file", "args": {
+                "owner": "HARI30015", "repo": "NOAH", "path": "README.md", "ref": "main"}}],
+            "results": [],
+        }},
+        "paraphrases": {
+            "direct": "Do the same for neon-bay",
+            "polite": "Could you do the same for neon-bay, please?",
+            "vague": "Same for neon-bay",
+            "casual": "again for neon-bay",
+        },
+    },
+    {
+        "id": "mem-08", "tool": "github_list_repos",
+        "args": {"username": "microsoft"},
+        "context": {"last_task": {
+            "instruction": "list torvalds repos",
+            "steps": [{"tool": "github_list_repos", "args": {"username": "torvalds"}}],
+            "results": [],
+        }},
+        "paraphrases": {
+            "direct": "Do the same for microsoft",
+            "polite": "Could you do the same for microsoft, please?",
+            "vague": "Same for microsoft",
+            "casual": "again for microsoft",
+        },
+    },
+    {
+        "id": "mem-10", "tool": None, "kind": "chat",
+        "note_contains": "your college is Vardhaman",
+        "paraphrases": {
+            "direct": "Remember my name is Hari and my college is Vardhaman",
+            "polite": "Please remember my name is Hari and my college is Vardhaman.",
+            "vague": "My name is Hari and my college is Vardhaman, remember that",
+            "casual": "remember my name is hari and my college is vardhaman pls",
+        },
+    },
+    {
+        "id": "mem-11", "tool": "github_list_repos",
+        "args": {"username": "HARI30015"},
+        "paraphrases": {
+            "direct": "Remember my name is Hari and my college is Vardhaman and list my repos",
+            "polite": "Please remember my name is Hari and my college is Vardhaman and list my repos.",
+            "vague": "My name is Hari, my college is Vardhaman, remember that, and list my repos",
+            "casual": "remember my name is hari and my college is vardhaman and list my repos pls",
+        },
+    },
+    {
+        "id": "mem-12", "tool": "github_read_file",
+        "args": {"owner": "HARI30015", "repo": "neon-bay", "path": "README.md", "ref": "main"},
+        "context": {"memories": {"facts": ["favourite repo is neon-bay"]}},
+        "paraphrases": {
+            "direct": "Read its readme",
+            "polite": "Could you read its readme, please?",
+            "vague": "Now read its readme",
+            "casual": "read its readme pls",
         },
     },
 ]

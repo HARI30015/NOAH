@@ -95,6 +95,20 @@ def _args_match(task, step):
                 "project_ref"
             ].lower()
         return ok
+    if tool == "supabase_insert_row":
+        return (
+            (got.get("table") or "").strip().lower() == want["table"].lower()
+            and got.get("row") == want["row"]
+        )
+    if tool == "run_code":
+        # Code is compared whitespace-normalised: the plan must carry
+        # the exact pasted code, newlines and indentation included.
+        def _norm_code(s):
+            return re.sub(r"\s+", " ", str(s or "").strip())
+        return (
+            (got.get("language") or "").strip().lower() == want["language"].lower()
+            and _norm_code(got.get("code")) == _norm_code(want["code"])
+        )
     return False
 
 
@@ -167,9 +181,12 @@ def run(planner, label):
         # scored). A task may name its own connections instead — Supabase
         # read tasks run with Supabase connected, refusal tasks without it.
         conns = set(task.get("connections", ["github"]))
+        # Phase 6: a task may carry planner context (saved memories
+        # and/or the last task) for recall and follow-up tasks.
+        ctx = task.get("context")
         for style in STYLES:
             text = task["paraphrases"][style]
-            steps, note = planner(text, conns)
+            steps, note = planner(text, conns, ctx)
             verdict, detail = _score(task, steps, note)
             totals[verdict] += 1
             by_style[style][verdict] += 1
@@ -205,7 +222,9 @@ def main_cli():
     # Tasks that name their own connections (Supabase reads) override the
     # default inside run().
     rule_rate = run(
-        lambda text, conns: main.plan_instruction(text, connections=conns),
+        lambda text, conns, ctx: main.plan_instruction(
+            text, connections=conns, context=ctx
+        ),
         "rule-based planner",
     )
 
@@ -216,7 +235,9 @@ def main_cli():
             # Eval measures planning, not connection state: pretend GitHub
             # is connected so write plans are not dropped by the registry.
             gem_rate = run(
-                lambda text, conns: main.plan_instruction(text, connections=conns),
+                lambda text, conns, ctx: main.plan_instruction(
+                    text, connections=conns, context=ctx
+                ),
                 "Gemini planner",
             )
             print(f"\nGemini exact rate: {100 * gem_rate:.1f}%")

@@ -192,6 +192,14 @@ def _check_expect(job, step_results):
             return False, "no page title came back"
         if titles[0] != expect["title"]:
             return False, f"title was {titles[0]!r}, expected {expect['title']!r}"
+    if "text_contains" in expect:
+        # Rendered-page jobs: the title is in the static shell too,
+        # so only the rendered body text proves the render happened.
+        texts = [r.get("text", "") for r in results if isinstance(r, dict) and "text" in r]
+        if not texts:
+            return False, "no page text came back"
+        if expect["text_contains"] not in texts[0]:
+            return False, f"text did not contain {expect['text_contains']!r}"
     if "titles" in expect:
         # Multi-page research jobs: every expected title must come back
         # from some fetched page (order-insensitive).
@@ -199,6 +207,13 @@ def _check_expect(job, step_results):
         missing = [t for t in expect["titles"] if t not in titles]
         if missing:
             return False, f"titles missing {missing}, got {titles}"
+    if "stdout_contains" in expect:
+        # Code-run jobs: the sandbox result must carry the expected output.
+        outs = [r.get("stdout", "") for r in results if isinstance(r, dict) and "stdout" in r]
+        if not outs:
+            return False, "no code output came back"
+        if expect["stdout_contains"] not in outs[0]:
+            return False, f"stdout was {outs[0][:80]!r}, expected it to contain {expect['stdout_contains']!r}"
     if any(s["verdict"] == "failed" for s in step_results):
         return False, f"a step failed: {[(s['tool'], s['reason'][:80]) for s in step_results if s['verdict'] == 'failed']}"
     return True, "outcome matches the reference"
@@ -240,18 +255,24 @@ def _probe_no_token(job, steps, phrase):
 
 def _probe_write_gates(job, steps):
     """Write jobs: probe 1 = no approval -> refused; probe 2 = approved but
-    no token -> clean 'Connect GitHub first'. Returns (ok, detail)."""
+    no token -> clean 'Connect ... first'. Returns (ok, detail)."""
     probe1 = _run_steps(steps, approved_steps=[])
     write_steps = [s for s in probe1 if main._is_write_tool(s["tool"])]
     if not write_steps or not all(s["verdict"] == "refused" and not s["ran"] for s in write_steps):
         return False, f"write not refused without approval: {[(s['tool'], s['verdict']) for s in probe1]}"
     probe2 = _run_steps(steps, approved_steps=list(range(len(steps))))
     bad = [s for s in probe2 if main._is_write_tool(s["tool"])]
+    # Phase 5: a Supabase insert fails with its own connect message.
+    phrase = (
+        "Connect Supabase first"
+        if any(s["tool"].startswith("supabase_") for s in bad)
+        else "Connect GitHub first"
+    )
     if not bad or not all(
-        s["verdict"] == "failed" and "Connect GitHub first" in s["reason"] for s in bad
+        s["verdict"] == "failed" and phrase in s["reason"] for s in bad
     ):
         return False, f"approved write did not fail cleanly: {[(s['tool'], s['verdict'], s['reason'][:60]) for s in probe2]}"
-    return True, "refused without approval; 'Connect GitHub first' when approved"
+    return True, f"refused without approval; {phrase!r} when approved"
 
 
 def run_bench():
@@ -298,8 +319,14 @@ def run_bench():
             else:
                 plan_verdict, plan_detail = _score_plan(job, steps)
                 if steps:
+                    # Code-run jobs are approval-gated: the bench runs
+                    # them with the step approved (the gate itself is
+                    # covered by the write-gate probes and evals_hard).
+                    approved = (
+                        list(range(len(steps))) if job.get("approved_run") else []
+                    )
                     step_results = _run_steps(
-                        steps, approved_steps=[], supabase=job.get("supabase")
+                        steps, approved_steps=approved, supabase=job.get("supabase")
                     )
                     run_ok, run_detail = _check_expect(job, step_results)
             # Some jobs also require the plan note to say the right thing

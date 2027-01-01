@@ -1,7 +1,12 @@
-fastapi
-uvicorn[standard]
-python-dotenv
-google-genai
-pyjwt
-psycopg[binary]
-cryptography
+# Phase 8 — pinned to the versions installed in the venv and verified
+# by the training suites, so a fresh deploy installs exactly what was
+# tested instead of whatever is newest that day. Bump one line at a
+# time, re-run the suites, and only then deploy.
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-dotenv==1.2.4
+google-genai==3.6.1
+pyjwt==2.15.1
+psycopg[binary]==3.3.9
+cryptography==50.0.2
+playwright==1.66.1  # Phase 4: real browser rendering for JavaScript pages

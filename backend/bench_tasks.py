@@ -4,7 +4,8 @@ does for the user, then fix the gaps. (DATA, not code.)
 41 jobs x 3 phrasings = 123 cases. Genres added 2026-12-06 (genre
 expansion): research, code help, data (Supabase), planning, documents,
 maths, messages, troubleshooting — 16 more jobs on top of the original
-25. Each job is a real manual-execution job of the kind MAX does with
+25. Phase 3 (2026-12-20) adds 2 code-running jobs: 47 jobs x 3 = 141
+cases. Each job is a real manual-execution job of the kind MAX does with
 its own tools, with the expected tool + arguments and the expected
 outcome in words. Reference values are what MAX actually got by doing
 the job by hand — fetched live 2026-12-06 13:43 UTC, from the public
@@ -29,6 +30,9 @@ Scoring per case (bench_run.py):
   {"run_fails_clean": true}       — the job cannot succeed (bad name); the
                                     run must fail with a clear error, never
                                     an invented success
+  {"stdout_contains": "..."}      — code-run job: the sandbox result's stdout
+                                    must contain this text (the job runs with
+                                    the step approved; see "approved_run")
 """
 
 BENCH_JOBS = [
@@ -115,8 +119,8 @@ BENCH_JOBS = [
         ],
         "expected_tool": "github_read_file",
         "expected_args": {"owner": "HARI30015", "repo": "neon-bay", "path": "README.md", "ref": "main"},
-        "expect": {"content_contains": "# Neon Bay — Realistic Beachfront City Game"},
-        "reference": "MAX via raw.githubusercontent: starts '# Neon Bay — Realistic Beachfront City Game'.",
+        "expect": {"content_contains": "There are no cars in Neon Bay"},
+        "reference": "MAX via raw.githubusercontent: README rewritten 2026-12-21 when all cars were removed; now starts '# Neon Bay' and states 'There are no cars in Neon Bay'.",
     },
     {
         "id": "read-03", "kind": "read",
@@ -190,6 +194,23 @@ BENCH_JOBS = [
         "expected_args": {"url": "https://example.com"},
         "expect": {"title": "Example Domain"},
         "reference": "MAX fetched the page: title is 'Example Domain'. browser_read is the browser-style read tool.",
+    },
+    # ---- rendered JavaScript page (Phase 4, 1) -------------------------
+    # The quotes page is a JS shell: a plain fetch returns almost no
+    # text, so the read must render it in a real browser. The title
+    # alone would not prove the render (it is in the static shell),
+    # so the expectation also checks the rendered quote text.
+    {
+        "id": "render-01", "kind": "fetch",
+        "instruction": "Read the quotes on https://quotes.toscrape.com/js/ — it needs JavaScript",
+        "paraphrases": [
+            "What does this React app say: https://quotes.toscrape.com/js/",
+            "Open https://quotes.toscrape.com/js/ in a real browser and tell me what is on it",
+        ],
+        "expected_tool": "browser_read",
+        "expected_args": {"url": "https://quotes.toscrape.com/js/"},
+        "expect": {"title": "Quotes to Scrape", "text_contains": "Albert Einstein"},
+        "reference": "MAX rendered the JS page in a browser: title 'Quotes to Scrape', first quote by Albert Einstein.",
     },
     # ---- two-step plans (2) ----------------------------------------------
     {
@@ -504,6 +525,24 @@ BENCH_JOBS = [
         "connections": ["supabase"],
         "reference": "Supabase table reads exist now, but listing tables does not — there is no PostgREST call for it. Even connected, the honest outcome is an empty plan + a note naming Supabase and what is not built yet.",
     },
+    # data-b7 (Phase 5): insert one new row — unconnected the planner
+    # must refuse with a "not connected" note; connected it plans
+    # supabase_insert_row (WRITE, approval-gated), and the gate probe
+    # checks refused-without-approval + clean "Connect Supabase first"
+    # when approved with no key saved. No real token, no real insert.
+    {
+        "id": "data-b7", "kind": "data",
+        "instruction": "Insert into the users table with name=Hari, age=19",
+        "paraphrases": [
+            "Add a new row to my Supabase users table, name=Hari, age=19",
+            "supabase users table row add karo name=Hari age=19",
+        ],
+        "expected_tool": "supabase_insert_row",
+        "expected_args": {"table": "users", "row": {"name": "Hari", "age": 19}},
+        "expect": {"refused_without_approval": True},
+        "planner_unconnected": {"empty_plan": True, "note_contains": "not connected", "connections": ["supabase"]},
+        "reference": "MAX would insert the row with the user's own Supabase key after approval. With no Supabase connected, NOAH's planner must return an empty plan + a note saying Supabase is not connected. With it connected, the plan is one approval-gated supabase_insert_row step; running it unapproved is refused, and approved with no key saved it fails cleanly with 'Connect Supabase first'. No real token or project is used.",
+    },
     # ---- planning & organising (2) — answer in chat -------------------------
     {
         "id": "plan-b1", "kind": "plan",
@@ -634,5 +673,70 @@ BENCH_JOBS = [
         "expected_args": {"url": "https://example.com"},
         "expect": {"title": "Example Domain"},
         "reference": "MAX fetched the page: title is 'Example Domain'.",
+    },
+    # ---- code running (2, Phase 3) --------------------------------------
+    # run_code is approval-gated, so the bench runs these with the step
+    # approved ("approved_run"): the gate itself is covered by the
+    # write-gate probes of the write jobs and by evals_hard. The code
+    # runs for real in the local bwrap sandbox — no network, no host
+    # filesystem — and the expected stdout is the reference.
+    {
+        "id": "code-b3", "kind": "code",
+        "instruction": "Run this python code:\n```python\nprint(2 + 3)\n```",
+        "paraphrases": [
+            "Please run this python code for me:\n```python\nprint(2 + 3)\n```",
+            "run dis code\n```python\nprint(2 + 3)\n```",
+        ],
+        "expected_tool": "run_code",
+        "expected_args": {"language": "python", "code": "print(2 + 3)"},
+        "expect": {"stdout_contains": "5"},
+        "approved_run": True,
+        "reference": "MAX ran the snippet by hand: print(2 + 3) outputs 5.",
+    },
+    {
+        "id": "code-b4", "kind": "code",
+        "instruction": "What is the output of this code?\n```python\nfor i in range(3):\n    print(i * 2)\n```",
+        "paraphrases": [
+            "Tell me what this code prints:\n```python\nfor i in range(3):\n    print(i * 2)\n```",
+            "wats output of dis code\n```python\nfor i in range(3):\n    print(i * 2)\n```",
+        ],
+        "expected_tool": "run_code",
+        "expected_args": {"language": "python", "code": "for i in range(3):\n    print(i * 2)"},
+        "expect": {"stdout_contains": "0\n2\n4"},
+        "approved_run": True,
+        "reference": "MAX ran the snippet by hand: the loop prints 0, 2, 4.",
+    },
+    # ---- memory (Phase 6, 2026-12-23) -------------------------------------
+    # Remembering is a note, not a tool run: empty plan + a note
+    # confirming the save (the endpoint does the save; the bench
+    # checks the plan). Recall with nothing saved stays honest.
+    # Recall WITH saved facts and follow-ups need planner context,
+    # which the bench does not pass — those are covered by the eval,
+    # mirror and hard suites plus the HTTP smoke test.
+    {
+        "id": "mem-b1", "kind": "memory",
+        "instruction": "Remember my name is Hari",
+        "paraphrases": [
+            "Please remember my name is Hari.",
+            "remember my name is hari pls",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "will remember",
+        "reference": "MAX would confirm the save in words. NOAH's correct plan is empty + a note confirming it will remember the name.",
+    },
+    {
+        "id": "mem-b2", "kind": "memory",
+        "instruction": "What is my name?",
+        "paraphrases": [
+            "Do you know my name?",
+            "u remember my name",
+        ],
+        "expected_tool": None,
+        "expected_args": None,
+        "expect": {"empty_plan": True},
+        "note_contains": "chat",
+        "reference": "With nothing saved, NOAH must not invent a name — the honest plan is empty + a note saying the answer is in chat.",
     },
 ]

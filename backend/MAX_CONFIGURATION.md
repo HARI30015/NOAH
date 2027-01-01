@@ -16,7 +16,7 @@ scale:
 | Backend | The service around the model | FastAPI app in `backend/main.py` |
 | Accounts | User sign-in, per-user data | JWT login, per-user rows in `users` |
 | Database | Stored memory and history | SQLite locally, PostgreSQL (Supabase) live |
-| Tools | Many, typed, with permission classes | 7 tools in `backend/tools.py`, READ/WRITE classes |
+| Tools | Many, typed, with permission classes | 7 tools in `backend/tools.py`, all five permission classes |
 | Planner | Turns words into typed steps | Gemini planner + rule planner in `main.py` |
 | Permission gate | Risky steps need approval | `TaskStep` derives permission from the tool itself |
 | Verifier | Checks results before reporting done | `_verify_step`, incl. read-back after writes |
@@ -58,9 +58,12 @@ From MAX's working rules, word for word in spirit, into
   the task log — the "check memory/context" step currently means
   "last 10 messages + the user's connections", and grows in Phase 6.
 - MAX's permission classes are READ / WRITE / DELETE / EXTERNAL /
-  HIGH-IMPACT. NOAH's tools only use READ and WRITE today; the other
-  three classes exist in design only, and the config says so rather
-  than pretending otherwise.
+  HIGH-IMPACT. NOAH's tools used only READ and WRITE until the Phase 2
+  finish (2026-12-19); all five are real now (`tools.py`:
+  `PERMISSION_CLASSES` + `derive_permission`): Supabase reads are
+  EXTERNAL, a file write to the default branch is HIGH-IMPACT (a named
+  feature branch drops it to WRITE), and DELETE is the class delete
+  asks are refused under because no delete tool is built yet.
 - Rate limits, the 20-second tool timeout, and the free-tier hosting
   limits stay NOAH's own — MAX's limits are different and were not
   copied.

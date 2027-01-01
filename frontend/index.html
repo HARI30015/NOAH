@@ -33,7 +33,13 @@
     .cursor-dot { width: 5px; height: 5px; background: #fff; }
     .cursor-ring { width: 34px; height: 34px; border: 1px solid rgba(255,255,255,.65); transition: width .25s ease, height .25s ease, background .25s ease; }
     .cursor-ring.hot { width: 56px; height: 56px; background: rgba(255,255,255,.12); }
-    .shell { position: fixed; inset: 0; z-index: 10; padding: 0 5vw 32px; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
+    .shell { position: fixed; inset: 0; z-index: 10; padding: 0 5vw 32px; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; transition: opacity .35s ease; }
+    /* Phase 9: once the reader scrolls down to the sections, the fixed
+       hero shell fades out — otherwise it sits on top of the prompt
+       panel's spot and the sections would cover it instead. The
+       sections carry their own link to the chat, so nothing is lost. */
+    .shell.gone { opacity: 0; pointer-events: none; }
+    .shell.gone .topbar, .shell.gone .prompt-panel, .shell.gone .bottom { pointer-events: none; }
     .topbar { height: 78px; border-bottom: 0; background: transparent; display:flex; align-items:center; justify-content:space-between; pointer-events:auto; }
     .wordmark { color: var(--ink); text-decoration:none; font-size: 13px; letter-spacing: .42em; font-weight: 700; text-transform: uppercase; display: flex; align-items: center; }
     .wordmark img { height: 30px; width: 30px; border-radius: 8px; margin-right: 10px; }
@@ -63,8 +69,28 @@
     .progress { display:flex; gap:7px; align-items:center; }
     .progress b { display:block; width:2px; height:38px; background:var(--soft-line); position:relative; overflow:hidden; }
     .progress b i { display:block; position:absolute; left:0; right:0; top:0; height:0; background:var(--ink); }
-    .toast { position:fixed; z-index:20; left:50%; bottom:8%; transform:translate(-50%, 20px); opacity:0; padding:13px 18px; border:1px solid var(--line); background:rgba(8,8,10,.82); backdrop-filter:blur(14px); color:var(--ink); font:11px 'DM Mono',monospace; letter-spacing:.07em; transition:opacity .3s, transform .3s; pointer-events:none; }
+    .toast { position:fixed; z-index:30; left:50%; bottom:8%; transform:translate(-50%, 20px); opacity:0; padding:13px 18px; border:1px solid var(--line); background:rgba(8,8,10,.82); backdrop-filter:blur(14px); color:var(--ink); font:11px 'DM Mono',monospace; letter-spacing:.07em; transition:opacity .3s, transform .3s; pointer-events:none; }
     .toast.show { opacity:1; transform:translate(-50%,0); }
+    /* Phase 9: the nav points at real sections now. They sit below the
+       scroll journey (margin-top matches the body's journey height)
+       and paint over the fixed hero shell with a solid background. */
+    .sections { position:relative; z-index:20; background:var(--bg); margin-top:var(--journey, 520vh); padding:12vh 5vw 12vh; }
+    .sections section { max-width:900px; margin:0 auto 14vh; }
+    .sections h2 { font-size:clamp(34px, 5vw, 64px); font-weight:500; letter-spacing:-.04em; line-height:1; margin-bottom:14px; }
+    .sections h2 em { font-family:'Playfair Display',serif; color:#d9b48e; }
+    .sections p.lede { color:var(--muted); font-size:16px; line-height:1.6; max-width:560px; }
+    .cap-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:28px; }
+    .cap { border:1px solid var(--line); border-radius:16px; padding:18px; }
+    .cap h3 { font-size:15px; margin-bottom:8px; }
+    .cap p { color:var(--muted); font-size:14px; line-height:1.55; }
+    .method-list { list-style:none; margin-top:28px; counter-reset:step; }
+    .method-list li { counter-increment:step; border-top:1px solid var(--soft-line); padding:18px 0; display:flex; gap:18px; align-items:baseline; }
+    .method-list li::before { content:counter(step, decimal-leading-zero); font:12px 'DM Mono',monospace; color:var(--warm); }
+    .method-list h3 { font-size:16px; margin-bottom:4px; }
+    .method-list p { color:var(--muted); font-size:14px; line-height:1.55; max-width:560px; }
+    .limits { margin-top:28px; color:var(--muted); font-size:14px; line-height:1.7; max-width:600px; }
+    .limits b { color:var(--ink); font-weight:600; }
+    .sections .cta { display:inline-block; margin-top:28px; border-radius:99px; background:var(--ink); color:#111; padding:12px 22px; text-transform:uppercase; font:600 11px 'DM Mono',monospace; letter-spacing:.1em; text-decoration:none; }
     @media (max-width: 760px) {
       body { min-height: 360vh; cursor:auto; }
       * { cursor:auto !important; }
@@ -78,6 +104,8 @@
       .prompt-panel { left:0; right:0; bottom:24px; width:100%; min-width:0; }
       .status { font-size:9px; }
       .subline { font-size:14px; max-width:320px; }
+      .sections { margin-top:360vh; padding:8vh 22px 10vh; }
+      .sections section { margin-bottom:10vh; }
     }
   </style>
 </head>
@@ -90,7 +118,7 @@
     <header class="topbar">
       <a class="wordmark" href="#top"><img src="/noah-logo.svg" alt="NOAH logo">NOAH</a>
       <nav class="nav" aria-label="Primary navigation">
-        <a href="#capabilities">Capabilities</a><a href="#method">Method</a><a href="#about">About</a><a href="/chat.html">Login</a>
+        <a href="#capabilities">Capabilities</a><a href="#method">Method</a><a href="#about">About</a><a href="#beta">Beta</a><a href="/chat.html">Login</a>
       </nav>
       <div class="status"><i></i> Ready to assist</div>
     </header>
@@ -109,6 +137,46 @@
     </section>
     <footer class="bottom"><div class="scroll-note"><span></span> Scroll to explore</div><div class="progress" aria-label="Page progress"><b><i></i></b><b><i></i></b><b><i></i></b><b><i></i></b></div></footer>
   </main>
+  <div class="sections">
+    <section id="capabilities">
+      <p class="eyebrow">Capabilities / 002</p>
+      <h2>What NOAH <em>does.</em></h2>
+      <p class="lede">Not a chatbot that only talks. NOAH plans a job, shows you the plan, runs it with your approval, and reads the result back to check it worked.</p>
+      <div class="cap-grid">
+        <div class="cap"><h3>GitHub, read and write</h3><p>List public repos and read files from public repos. With your own token connected and your approval, update a file or create an issue.</p></div>
+        <div class="cap"><h3>Web pages, even JavaScript ones</h3><p>Fetch a public page and read it — and render it in a real browser when the page is a JavaScript shell that shows nothing on a plain fetch.</p></div>
+        <div class="cap"><h3>Your Supabase tables</h3><p>Read rows from your own tables, and insert a new row with your approval, using the project you connect yourself.</p></div>
+        <div class="cap"><h3>Run code, safely</h3><p>Paste Python and NOAH runs it in a sandbox — no network, no access to the server's files — with your approval first.</p></div>
+        <div class="cap"><h3>Remembers you</h3><p>Tell NOAH your name, college or aim company once and it remembers across chats. Follow-ups like “do the same for neon-bay” pick up your last job.</p></div>
+        <div class="cap"><h3>Checked, not claimed</h3><p>Every step gets a verdict — done, failed, unclear or refused — and NOAH says so honestly instead of pretending a job worked.</p></div>
+      </div>
+    </section>
+    <section id="method">
+      <p class="eyebrow">Method / 003</p>
+      <h2>Plan. Approve. <em>Run. Verify.</em></h2>
+      <p class="lede">The same four moves for every job, whether it is one read or a chain of writes.</p>
+      <ol class="method-list">
+        <li><div><h3>Plan first</h3><p>NOAH shows the steps it intends to take — tool, arguments and permission class — before anything runs.</p></div></li>
+        <li><div><h3>You approve the writes</h3><p>Reads run right away. Anything that changes something — a file write, an issue, a row insert — waits for your tick on that exact step.</p></div></li>
+        <li><div><h3>Run</h3><p>Approved steps run; anything unapproved is refused, not run. A failed read gets one safe retry; a write is never retried blindly.</p></div></li>
+        <li><div><h3>Verify</h3><p>NOAH reads the result back and reports done, failed, unclear or refused — with the reason — in your execution log.</p></div></li>
+      </ol>
+    </section>
+    <section id="about">
+      <p class="eyebrow">About / 004</p>
+      <h2>Built in the open, <em>one phase at a time.</em></h2>
+      <p class="lede">NOAH is a year-long project to build an AI of his own — not an app that merely uses one. It is trained daily against unseen cases, so it generalises instead of memorising phrasings.</p>
+      <p class="limits"><b>Honest limits:</b> NOAH never logs in as you, never takes a password or OTP in chat, and cannot delete anything yet. GitHub writes need your own token and Supabase reads need your own key, connected by you on the chat page. It cannot pay, book, call or send messages for you — and when a job is beyond its tools, it says so instead of guessing.</p>
+      <a class="cta" href="/chat.html">Open the chat ↗</a>
+    </section>
+    <section id="beta">
+      <p class="eyebrow">Public beta / 005</p>
+      <h2>Try it while it is <em>still learning.</em></h2>
+      <p class="lede">NOAH is in public beta: free to use, still being trained daily, and honest about what it cannot do yet. Signing up takes an email and a password — nothing else.</p>
+      <p class="limits"><b>Fair use, so the free tier lasts:</b> 100 chats and 50 task runs a day per person — far above a real day's use, and the limit resets tomorrow. Reads run right away; anything that changes something waits for your approval first. When something breaks, say so in the <b>Beta feedback</b> box on the chat page — that is how the beta gets better, one report at a time.</p>
+      <a class="cta" href="/chat.html">Join the beta ↗</a>
+    </section>
+  </div>
   <div class="toast" id="toast" role="status"></div>
 
   <script type="importmap">
@@ -211,7 +279,13 @@
       renderer.render(scene,camera);
     }
     animate();
-
+  </script>
+  <script>
+    // Phase 9: the page's own behaviour lives in this plain script,
+    // NOT in the 3D module above — the module dies entirely when its
+    // CDN (unpkg) is unreachable, and the prompt box, the toast and
+    // the shell fade must keep working without it. Only the decorative
+    // horse depends on the CDN.
     const toast=document.querySelector('#toast');
     const form=document.querySelector('#promptForm');
     const input=document.querySelector('#prompt');
@@ -224,12 +298,26 @@
         if(!token){ showToast('Please log in first — tap Login to sign in, then try again.'); return; }
         const res=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({message})});
         if(res.status===401){ showToast('Please log in first — tap Login to sign in, then try again.'); return; }
+        if(res.status===429){ showToast('Too many messages at once — wait a bit and try again.'); return; }
+        if(res.status===413){ showToast('That message is too long to send.'); return; }
         if(!res.ok) throw new Error('NOAH chat endpoint is not connected yet');
-        const data=await res.json(); showToast(data.reply || 'Task received by NOAH.');
-      } catch { showToast('Opening setup ready. Connect this form to NOAH /chat to execute tasks.'); }
+        // The message and its reply are in the chat history now, so
+        // go to the chat page to see the full conversation instead of
+        // stuffing a long reply into a small toast.
+        location.href='/chat.html';
+        return;
+      } catch { showToast('Could not reach NOAH — check your connection and try again.'); }
       btn.disabled=false; btn.innerHTML='Begin <span>↗</span>'; input.value='';
     });
     input.addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); form.requestSubmit(); } });
+    // Fade the fixed hero shell out once the sections scroll into
+    // view, so it never sits over them (or under them, blocking the
+    // prompt panel). It comes back on scroll up.
+    const shellEl=document.querySelector('.shell');
+    const sectionsEl=document.querySelector('.sections');
+    addEventListener('scroll',()=>{
+      if (sectionsEl) shellEl.classList.toggle('gone', sectionsEl.getBoundingClientRect().top < innerHeight);
+    });
   </script>
 </body>
 </html>

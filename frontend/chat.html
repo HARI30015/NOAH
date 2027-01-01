@@ -9,7 +9,7 @@
   body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
   #chat { border: 1px solid #ccc; border-radius: 8px; height: 320px; overflow-y: auto; padding: 1rem; margin: 1rem 0; }
   #taskBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  #taskInput { width: 70%; }
+  #taskInput { width: 70%; vertical-align: top; }
   #planOut, #taskOut { white-space: pre-wrap; word-break: break-word; font-size: .9rem; background: #f6f6f6; border-radius: 6px; padding: .5rem; margin: .5rem 0; max-height: 260px; overflow-y: auto; }
   #connBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
   #ghToken { width: 70%; }
@@ -22,6 +22,31 @@
   #msg { width: 70%; }
   .hidden { display: none; }
   small { color: #666; }
+  /* Phase 9: per-step plan rows, verdict chips, memories panel. */
+  .step { border: 1px solid #ddd; border-radius: 6px; padding: .5rem .6rem; margin: .4rem 0; background: #fff; }
+  .chip { display: inline-block; font-size: .72rem; font-weight: 700; border-radius: 99px; padding: .1rem .5rem; margin-right: .35rem; vertical-align: middle; }
+  .chip-READ { background: #e6f4ea; color: #0a7a2e; }
+  .chip-EXTERNAL { background: #e8f0fe; color: #1a56db; }
+  .chip-WRITE { background: #fef3c7; color: #92400e; }
+  .chip-HIGH-IMPACT { background: #fde8e8; color: #9b1c1c; }
+  .chip-DELETE { background: #fde8e8; color: #9b1c1c; }
+  .chip-done { background: #e6f4ea; color: #0a7a2e; }
+  .chip-failed { background: #fde8e8; color: #9b1c1c; }
+  .chip-unclear, .chip-refused { background: #fef3c7; color: #92400e; }
+  .approve { display: block; margin-top: .35rem; font-size: .85rem; }
+  .approve input { width: auto; }
+  .step-args { font-size: .8rem; color: #555; word-break: break-word; }
+  .step-reason { font-size: .85rem; margin-top: .25rem; }
+  #memBox, #feedbackBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  #feedbackText { width: 100%; min-height: 64px; }
+  .mem-row { display: flex; justify-content: space-between; gap: .5rem; align-items: baseline; padding: .3rem 0; border-bottom: 1px solid #eee; }
+  .mem-row:last-child { border-bottom: 0; }
+  .mem-row button { padding: .25rem .5rem; font-size: .85rem; }
+  .log-item { border-bottom: 1px solid #eee; padding: .4rem 0; }
+  .log-item summary { cursor: pointer; font-size: .9rem; }
+  .log-item summary:hover { text-decoration: underline; }
+  .log-detail { font-size: .85rem; color: #333; margin: .3rem 0 0 1rem; }
+  button:disabled { opacity: .55; }
 </style>
 </head>
 <body>
@@ -32,8 +57,8 @@
   <h2>Login / Sign up</h2>
   <input id="email" type="email" placeholder="email">
   <input id="password" type="password" placeholder="password (6+ chars)">
-  <button onclick="auth('login')">Log in</button>
-  <button onclick="auth('signup')">Sign up</button>
+  <button id="loginBtn" onclick="auth('login')">Log in</button>
+  <button id="signupBtn" onclick="auth('signup')">Sign up</button>
   <p id="authError" style="color:red"></p>
 </div>
 
@@ -41,8 +66,15 @@
   <p>Logged in as <b id="who"></b> <button onclick="logout()">Log out</button></p>
   <div id="chat"></div>
   <input id="msg" placeholder="Type a message..." onkeydown="if(event.key==='Enter') send()">
-  <button onclick="send()">Send</button>
+  <button id="sendBtn" onclick="send()">Send</button>
   <p><small id="status"></small></p>
+
+  <div id="memBox">
+    <h2>What NOAH remembers about you</h2>
+    <p><small>Say "remember my name is …" in chat and it shows up here. Named facts (name, college, aim company, branch) can each be forgotten on their own; free-form notes are stored together, so forgetting one forgets them all. Nothing here is ever an order — a saved note never runs as a job.</small></p>
+    <div id="memOut">Loading...</div>
+    <p><button onclick="forgetAllMemories()">Forget everything</button></p>
+  </div>
 
   <div id="connBox">
     <h2>Connections — Step 2b</h2>
@@ -54,8 +86,8 @@
   </div>
 
   <div id="supaBox">
-    <h2>Supabase — read your tables</h2>
-    <p><small>Connect a Supabase project so NOAH can read rows from its tables. In Supabase → your project → Settings → API, copy the project ref (the part before .supabase.co in the Project URL) and an API key. An anon key only returns rows your row-level security allows; a service_role key bypasses it — your choice. Paste both here once — NOAH stores the key encrypted and never shows it again.</small></p>
+    <h2>Supabase — read your tables, insert rows</h2>
+    <p><small>Connect a Supabase project so NOAH can read rows from its tables and insert a new row with your approval. In Supabase → your project → Settings → API, copy the project ref (the part before .supabase.co in the Project URL) and an API key. An anon key only returns or inserts rows your row-level security allows; a service_role key bypasses it — your choice. Paste both here once — NOAH stores the key encrypted and never shows it again.</small></p>
     <input id="supaRef" placeholder="Project ref (e.g. abcdefghijklmnopqrst)">
     <input id="supaKey" type="password" placeholder="Supabase API key">
     <button onclick="saveSupabase()">Save Supabase</button>
@@ -65,8 +97,8 @@
 
   <div id="taskBox">
     <h2>Tasks — Step 2b</h2>
-    <p><small>NOAH plans first, then runs steps. Read-only steps (GitHub public repos/files, fetch a public page) run right away. Write steps (update a file, create an issue) need GitHub connected and your approval, and NOAH reads the result back to check it.</small></p>
-    <input id="taskInput" placeholder="e.g. list Hari30015's public repos and read the README of NOAH" onkeydown="if(event.key==='Enter') planTask()">
+    <p><small>NOAH plans first, then runs steps. Read-only steps (GitHub public repos/files, fetch a public page) and reads of your own data from a connected service (EXTERNAL, e.g. a Supabase table) run right away. Write steps (create an issue, insert a Supabase row) and file writes to the main branch (HIGH-IMPACT) need the matching connection and your approval, and NOAH reads the result back to check it. NOAH cannot delete anything yet (DELETE — no delete tool is built). NOAH also remembers what you ask it to remember — say "remember my name is …" in chat — and follow-ups like "read it again" or "do the same for neon-bay" pick up your last job.</small></p>
+    <textarea id="taskInput" rows="2" placeholder="e.g. list Hari30015's public repos and read the README of NOAH" onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); planTask(); }"></textarea>
     <button onclick="planTask()">Make a plan</button>
     <button id="runBtn" onclick="runTask()" disabled>Run plan</button>
     <div id="planOut"></div>
@@ -74,6 +106,19 @@
     <h3>Execution log</h3>
     <p><small>Your past tasks, newest first — what NOAH ran, its permission class, and the verified result.</small></p>
     <div id="logOut">Loading...</div>
+  </div>
+
+  <div id="feedbackBox">
+    <h2>Beta feedback</h2>
+    <p><small>NOAH is in public beta — what broke, what confused you, what you wish it did? It goes straight to the builder. Never put a password, OTP or token in here.</small></p>
+    <select id="feedbackKind" aria-label="Feedback kind">
+      <option value="bug">Something broke</option>
+      <option value="idea">An idea</option>
+      <option value="praise">Something worked well</option>
+      <option value="other" selected>Something else</option>
+    </select>
+    <textarea id="feedbackText" placeholder="Tell NOAH what happened..."></textarea>
+    <p><button onclick="sendFeedback()">Send feedback</button> <small id="feedbackStatus"></small></p>
   </div>
 </div>
 
@@ -92,16 +137,48 @@
     document.getElementById("chat").appendChild(d);
     document.getElementById("chat").scrollTop = 1e6;
   }
+  // Every message shown on this page is built with textContent, never
+  // innerHTML with server data — a reply or a result can never run as
+  // markup in the browser.
+  function el(tag, cls, text) {
+    const d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (text !== undefined && text !== null) d.textContent = text;
+    return d;
+  }
+  function chip(text, kind) {
+    return el("span", "chip chip-" + kind, text);
+  }
 
   async function auth(mode) {
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
-    const res = await fetch(API + "/auth/" + mode, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({email, password}),
-    });
-    const data = await res.json();
-    if (!res.ok) { show("authError", data.detail || "Login failed"); return; }
+    const err = document.getElementById("authError");
+    if (!email || !password) { err.textContent = "Enter your email and password first."; return; }
+    document.getElementById("loginBtn").disabled = true;
+    document.getElementById("signupBtn").disabled = true;
+    err.textContent = "";
+    let res;
+    try {
+      res = await fetch(API + "/auth/" + mode, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({email, password}),
+      });
+    } catch (e) {
+      err.textContent = "Could not reach NOAH — check your connection and try again.";
+      document.getElementById("loginBtn").disabled = false;
+      document.getElementById("signupBtn").disabled = false;
+      return;
+    }
+    document.getElementById("loginBtn").disabled = false;
+    document.getElementById("signupBtn").disabled = false;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      err.textContent = res.status === 429
+        ? "Too many tries — wait a bit and try again."
+        : (data.detail || "Login failed");
+      return;
+    }
     token = data.token; localStorage.setItem("noah_token", token);
     await startChat();
   }
@@ -118,93 +195,215 @@
     document.getElementById("chat").innerHTML = "";
     items.forEach(m => addMsg(m.role, m.content));
     refreshConnections();
+    refreshMemories();
     refreshLog();
+  }
+
+  // --- Memories (Phase 6): what NOAH remembers, with a forget button. ---
+  const MEM_LABELS = {name: "Name", college: "College", aim_company: "Aim company", branch: "Branch", fact: "Note"};
+
+  async function refreshMemories() {
+    const out = document.getElementById("memOut");
+    let res;
+    try {
+      res = await fetch(API + "/memories", {headers: {Authorization: "Bearer " + token}});
+    } catch (e) {
+      out.textContent = "Could not load memories — check your connection.";
+      return;
+    }
+    if (res.status === 401) { logout(); return; }
+    if (!res.ok) { out.textContent = "Could not load memories."; return; }
+    const items = await res.json();
+    out.innerHTML = "";
+    if (!items.length) {
+      out.textContent = "Nothing saved yet. Say \"remember my name is …\" in chat.";
+      return;
+    }
+    const named = items.filter(m => m.key !== "fact");
+    const facts = items.filter(m => m.key === "fact");
+    named.forEach(m => {
+      const row = el("div", "mem-row");
+      row.appendChild(el("span", null, (MEM_LABELS[m.key] || m.key) + ": " + m.value));
+      const btn = el("button", null, "Forget");
+      btn.onclick = () => forgetMemory(m.key);
+      row.appendChild(btn);
+      out.appendChild(row);
+    });
+    facts.forEach(m => {
+      const row = el("div", "mem-row");
+      row.appendChild(el("span", null, "Note: " + m.value));
+      out.appendChild(row);
+    });
+    if (facts.length) {
+      const row = el("div", "mem-row");
+      row.appendChild(el("small", null, facts.length + " note(s) stored together — forgetting removes all of them."));
+      const btn = el("button", null, "Forget all notes");
+      btn.onclick = () => forgetMemory("fact");
+      row.appendChild(btn);
+      out.appendChild(row);
+    }
+  }
+
+  async function forgetMemory(key) {
+    const res = await fetch(API + "/memories/" + encodeURIComponent(key), {
+      method: "DELETE", headers: {Authorization: "Bearer " + token},
+    });
+    if (res.status === 401) { logout(); return; }
+    if (!res.ok) { show("status", "Could not forget that just now."); return; }
+    await refreshMemories();
+  }
+
+  async function forgetAllMemories() {
+    if (!confirm("Forget everything NOAH remembers about you?")) return;
+    const res = await fetch(API + "/memories/all", {
+      method: "DELETE", headers: {Authorization: "Bearer " + token},
+    });
+    if (res.status === 401) { logout(); return; }
+    if (!res.ok) { show("status", "Could not forget that just now."); return; }
+    await refreshMemories();
+  }
+
+  // --- Phase 10: beta feedback — what broke, in the builder's hands. ---
+  async function sendFeedback() {
+    const input = document.getElementById("feedbackText");
+    const kind = document.getElementById("feedbackKind").value;
+    const status = document.getElementById("feedbackStatus");
+    const message = input.value.trim();
+    if (!message) { status.textContent = "Write a little first — one line is enough."; return; }
+    status.textContent = "Sending...";
+    let res;
+    try {
+      res = await fetch(API + "/feedback", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+        body: JSON.stringify({message, kind}),
+      });
+    } catch (e) {
+      status.textContent = "Could not send — check your connection and try again.";
+      return;
+    }
+    if (res.status === 401) { logout(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      status.textContent = res.status === 429
+        ? "That is a lot of feedback at once — wait a bit and try again."
+        : ("Error: " + (data.detail || "could not send"));
+      return;
+    }
+    input.value = "";
+    status.textContent = "Thanks — your feedback is saved.";
   }
 
   // --- Step 2b connections: the user's own GitHub token, stored encrypted. ---
   async function refreshConnections() {
     const res = await fetch(API + "/connections", {headers: {Authorization: "Bearer " + token}});
-    const el = document.getElementById("connStatus");
-    if (!res.ok) { el.textContent = "Could not check connections."; return; }
+    const el2 = document.getElementById("connStatus");
+    if (!res.ok) { el2.textContent = "Could not check connections."; return; }
     const list = await res.json();
     const gh = list.find(c => c.provider === "github");
-    el.textContent = gh
+    el2.textContent = gh
       ? "GitHub connected since " + gh.created_at + ". Write steps will ask your approval first."
       : "GitHub not connected — write steps (update a file, create an issue) will ask you to connect first.";
     const supaEl = document.getElementById("supaStatus");
     const supa = list.find(c => c.provider === "supabase");
     if (supaEl) supaEl.textContent = supa
-      ? "Supabase connected since " + supa.created_at + ". Table reads will work now."
-      : "Supabase not connected — table reads will ask you to connect first.";
+      ? "Supabase connected since " + supa.created_at + ". Table reads and approved row inserts will work now."
+      : "Supabase not connected — table reads and row inserts will ask you to connect first.";
   }
 
   async function saveGithub() {
     const input = document.getElementById("ghToken");
-    const el = document.getElementById("connStatus");
+    const el2 = document.getElementById("connStatus");
     const value = input.value.trim();
-    if (!value) { el.textContent = "Paste a GitHub token first."; return; }
-    el.textContent = "Checking the token with GitHub...";
+    if (!value) { el2.textContent = "Paste a GitHub token first."; return; }
+    el2.textContent = "Checking the token with GitHub...";
     const res = await fetch(API + "/connections/github", {
       method: "POST",
       headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
       body: JSON.stringify({token: value}),
     });
     const data = await res.json();
-    if (!res.ok) { el.textContent = "Error: " + (data.detail || "could not save the token"); return; }
+    if (!res.ok) { el2.textContent = "Error: " + (data.detail || "could not save the token"); return; }
     input.value = "";
-    el.textContent = "GitHub connected as " + (data.github_login || "your account") + ". Write steps will ask your approval first.";
+    el2.textContent = "GitHub connected as " + (data.github_login || "your account") + ". Write steps will ask your approval first.";
   }
 
   async function disconnectGithub() {
-    const el = document.getElementById("connStatus");
+    const el2 = document.getElementById("connStatus");
     const res = await fetch(API + "/connections/github", {
       method: "DELETE", headers: {Authorization: "Bearer " + token},
     });
-    if (!res.ok) { el.textContent = "Error disconnecting."; return; }
-    el.textContent = "GitHub disconnected. Write steps will ask you to connect first.";
+    if (!res.ok) { el2.textContent = "Error disconnecting."; return; }
+    el2.textContent = "GitHub disconnected. Write steps will ask you to connect first.";
   }
 
   // --- Supabase connection: the user's own project ref + API key, stored encrypted. ---
   async function saveSupabase() {
     const ref = document.getElementById("supaRef").value.trim();
     const key = document.getElementById("supaKey").value.trim();
-    const el = document.getElementById("supaStatus");
-    if (!ref || !key) { el.textContent = "Paste the project ref and API key first."; return; }
-    el.textContent = "Checking with Supabase...";
+    const el2 = document.getElementById("supaStatus");
+    if (!ref || !key) { el2.textContent = "Paste the project ref and API key first."; return; }
+    el2.textContent = "Checking with Supabase...";
     const res = await fetch(API + "/connections/supabase", {
       method: "POST",
       headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
       body: JSON.stringify({project_ref: ref, token: key}),
     });
     const data = await res.json();
-    if (!res.ok) { el.textContent = "Error: " + (data.detail || "could not save"); return; }
+    if (!res.ok) { el2.textContent = "Error: " + (data.detail || "could not save"); return; }
     document.getElementById("supaKey").value = "";
-    el.textContent = "Supabase connected (" + (data.project_ref || ref) + "). Table reads will work now.";
+    el2.textContent = "Supabase connected (" + (data.project_ref || ref) + "). Table reads and approved row inserts will work now.";
   }
 
   async function disconnectSupabase() {
-    const el = document.getElementById("supaStatus");
+    const el2 = document.getElementById("supaStatus");
     const res = await fetch(API + "/connections/supabase", {
       method: "DELETE", headers: {Authorization: "Bearer " + token},
     });
-    if (!res.ok) { el.textContent = "Error disconnecting."; return; }
-    el.textContent = "Supabase disconnected. Table reads will ask you to connect first.";
+    if (!res.ok) { el2.textContent = "Error disconnecting."; return; }
+    el2.textContent = "Supabase disconnected. Table reads and row inserts will ask you to connect first.";
   }
 
   async function send() {
     const input = document.getElementById("msg");
+    const btn = document.getElementById("sendBtn");
     const message = input.value.trim();
-    if (!message) return;
+    if (!message || btn.disabled) return;
     input.value = ""; addMsg("user", message);
+    btn.disabled = true; input.disabled = true;
     show("status", "NOAH is thinking...");
-    const res = await fetch(API + "/chat", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-      body: JSON.stringify({message}),
-    });
-    const data = await res.json();
-    show("status", res.ok ? ("Model: " + data.model) : ("Error: " + (data.detail || "failed")));
-    if (res.ok) addMsg("assistant", data.reply);
+    let res;
+    try {
+      res = await fetch(API + "/chat", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+        body: JSON.stringify({message}),
+      });
+    } catch (e) {
+      addMsg("assistant", "I could not reach NOAH just now — check your connection and try again. Your message is still above.");
+      show("status", "");
+      btn.disabled = false; input.disabled = false;
+      return;
+    }
+    btn.disabled = false; input.disabled = false;
+    if (res.status === 401) { logout(); show("authError", "Your session expired — log in again."); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const why = res.status === 429
+        ? (data.detail && data.detail.indexOf("Daily beta limit") === 0
+            ? data.detail
+            : "Too many messages at once — wait a bit and try again.")
+        : res.status === 413
+          ? "That message is too long to send."
+          : ("Error: " + (data.detail || "failed"));
+      addMsg("assistant", why);
+      show("status", "");
+      return;
+    }
+    show("status", "Model: " + data.model);
+    addMsg("assistant", data.reply);
+    // A remember/forget in chat changes the memories panel too.
+    refreshMemories();
   }
 
   function logout() {
@@ -217,31 +416,69 @@
   let currentPlan = null;
   let currentInstruction = "";
 
+  function renderPlan(data) {
+    const out = document.getElementById("planOut");
+    out.innerHTML = "";
+    if (data.note) out.appendChild(el("p", null, "Note: " + data.note));
+    if (!data.steps.length) {
+      out.appendChild(el("p", null, "No steps planned."));
+      return;
+    }
+    const needApproval = data.steps.filter(s => s.needs_approval).length;
+    if (needApproval) {
+      out.appendChild(el("p", null,
+        needApproval + " step(s) need your approval — tick the ones you approve, then press Run plan. Unticked steps will be refused, not run."));
+    }
+    data.steps.forEach((s, i) => {
+      const row = el("div", "step");
+      const head = el("div", null, (i + 1) + ". ");
+      head.appendChild(chip(s.permission || "READ", s.permission || "READ"));
+      head.appendChild(el("strong", null, "[" + s.tool + "]"));
+      head.appendChild(el("span", null, " " + (s.description || "")));
+      row.appendChild(head);
+      row.appendChild(el("div", "step-args", "args: " + JSON.stringify(s.args)));
+      if (s.needs_approval) {
+        const label = el("label", "approve");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.stepIndex = String(i);
+        label.appendChild(box);
+        label.appendChild(el("span", null, " Approve this step"));
+        row.appendChild(label);
+      }
+      out.appendChild(row);
+    });
+  }
+
   async function planTask() {
     const instruction = document.getElementById("taskInput").value.trim();
     if (!instruction) return;
     currentInstruction = instruction;
-    document.getElementById("planOut").textContent = "Planning...";
+    const out = document.getElementById("planOut");
+    out.textContent = "Planning...";
     document.getElementById("taskOut").textContent = "";
     document.getElementById("runBtn").disabled = true;
-    const res = await fetch(API + "/tasks/plan", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-      body: JSON.stringify({instruction}),
-    });
-    const data = await res.json();
-    if (!res.ok) { document.getElementById("planOut").textContent = "Error: " + (data.detail || "plan failed"); return; }
+    let res;
+    try {
+      res = await fetch(API + "/tasks/plan", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+        body: JSON.stringify({instruction}),
+      });
+    } catch (e) {
+      out.textContent = "Could not reach NOAH — check your connection and try again.";
+      return;
+    }
+    if (res.status === 401) { logout(); show("authError", "Your session expired — log in again."); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = res.status === 429
+        ? "Too many plans at once — wait a bit and try again."
+        : ("Error: " + (data.detail || "plan failed"));
+      return;
+    }
     currentPlan = data.steps;
-    let text = "";
-    if (data.note) text += "Note: " + data.note + "\n\n";
-    if (!data.steps.length) text += "No steps planned.";
-    data.steps.forEach((s, i) => {
-      const perm = s.permission || "READ";
-      text += (i + 1) + ". [" + perm + "] [" + s.tool + "] " + (s.description || "") +
-        (perm !== "READ" ? "  [Needs your approval]" : "") +
-        "\n   args: " + JSON.stringify(s.args) + "\n";
-    });
-    document.getElementById("planOut").textContent = text;
+    renderPlan(data);
     document.getElementById("runBtn").disabled = !data.steps.length;
   }
 
@@ -256,41 +493,95 @@
     return "  " + String(r).slice(0, 600);
   }
 
+  function renderRun(data) {
+    const out = document.getElementById("taskOut");
+    out.innerHTML = "";
+    out.appendChild(el("p", null, "Task #" + data.task_id + " — status: " + data.status));
+    out.appendChild(el("p", null, data.summary));
+    data.steps.forEach(s => {
+      const row = el("div", "step");
+      const head = el("div", null, (s.index + 1) + ". ");
+      head.appendChild(chip(s.permission || "READ", s.permission || "READ"));
+      head.appendChild(el("strong", null, "[" + s.tool + "]"));
+      head.appendChild(chip(s.verdict, s.verdict));
+      row.appendChild(head);
+      row.appendChild(el("div", "step-reason", s.reason || ""));
+      if (s.result !== null && s.result !== undefined) {
+        row.appendChild(el("div", "step-args", shortResult(s.result)));
+      }
+      out.appendChild(row);
+    });
+  }
+
   async function runTask() {
     if (!currentPlan || !currentPlan.length) return;
-    const needsApproval = currentPlan.map((s, i) => s.needs_approval ? i : -1).filter(i => i >= 0);
-    let approved = [];
-    if (needsApproval.length) {
-      const ok = confirm("This plan has " + needsApproval.length + " step(s) that need your approval. Run them?");
-      if (!ok) { document.getElementById("taskOut").textContent = "Not run — approval steps were not approved."; return; }
-      approved = needsApproval;
+    // Per-step approval: only the ticked steps are approved. The
+    // legacy `approved` flag is sent as false on purpose — the
+    // server treats approved=true as "approve every step", which
+    // would defeat ticking steps one by one.
+    const approved = [...document.querySelectorAll('#planOut input[type="checkbox"][data-step-index]:checked')]
+      .map(box => parseInt(box.dataset.stepIndex, 10));
+    const runBtn = document.getElementById("runBtn");
+    runBtn.disabled = true;
+    let res;
+    try {
+      res = await fetch(API + "/tasks/run", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+        body: JSON.stringify({instruction: currentInstruction, plan: currentPlan, approved_steps: approved, approved: false}),
+      });
+    } catch (e) {
+      document.getElementById("taskOut").textContent = "Could not reach NOAH — check your connection and try again.";
+      runBtn.disabled = false;
+      return;
     }
-    const res = await fetch(API + "/tasks/run", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-      body: JSON.stringify({instruction: currentInstruction, plan: currentPlan, approved_steps: approved, approved: approved.length > 0}),
-    });
-    const data = await res.json();
-    if (!res.ok) { document.getElementById("taskOut").textContent = "Error: " + (data.detail || "run failed"); return; }
-    let text = "Task #" + data.task_id + " — status: " + data.status + "\n" + data.summary + "\n\n";
-    data.steps.forEach(s => {
-      text += (s.index + 1) + ". [" + (s.permission || "READ") + "] [" + s.tool + "] verdict: " + s.verdict + " — " + s.reason + "\n";
-      if (s.result !== null && s.result !== undefined) text += shortResult(s.result) + "\n";
-    });
-    document.getElementById("taskOut").textContent = text;
+    if (res.status === 401) { logout(); show("authError", "Your session expired — log in again."); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      document.getElementById("taskOut").textContent = res.status === 429
+        ? (data.detail && data.detail.indexOf("Daily beta limit") === 0
+            ? data.detail
+            : "Too many runs at once — wait a bit and try again.")
+        : ("Error: " + (data.detail || "run failed"));
+      runBtn.disabled = false;
+      return;
+    }
+    renderRun(data);
+    runBtn.disabled = false;
     refreshLog();
   }
 
   async function refreshLog() {
-    const res = await fetch(API + "/tasks/history", {headers: {Authorization: "Bearer " + token}});
+    let res;
+    try {
+      res = await fetch(API + "/tasks/history", {headers: {Authorization: "Bearer " + token}});
+    } catch (e) {
+      document.getElementById("logOut").textContent = "Could not load the execution log — check your connection.";
+      return;
+    }
     const out = document.getElementById("logOut");
+    if (res.status === 401) { logout(); return; }
     if (!res.ok) { out.textContent = "Could not load the execution log."; return; }
     const items = await res.json();
+    out.innerHTML = "";
     if (!items.length) { out.textContent = "No tasks yet. Make a plan above and run it."; return; }
-    out.textContent = items.map(h =>
-      "#" + h.task_id + " [" + h.status + "] " + (h.instruction || "(no instruction)") +
-      "\n   " + h.verdicts.map(v => v.tool + ": " + v.verdict).join(", ")
-    ).join("\n");
+    items.forEach(h => {
+      const item = el("div", "log-item");
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "#" + h.task_id + " [" + h.status + "] " + (h.instruction || "(no instruction)");
+      details.appendChild(summary);
+      const dl = el("div", "log-detail");
+      (h.steps || []).forEach((s, i) => {
+        const v = (h.verdicts || [])[i];
+        dl.appendChild(el("div", null,
+          (i + 1) + ". [" + (s.permission || "READ") + "] [" + s.tool + "] " + (s.description || "") +
+          (v ? " — " + v.verdict : "")));
+      });
+      details.appendChild(dl);
+      item.appendChild(details);
+      out.appendChild(item);
+    });
   }
 
   if (token) startChat();

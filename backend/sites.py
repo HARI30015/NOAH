@@ -40,8 +40,8 @@ SITES = {
         "keywords": ["supabase"],
         "method": "api",
         "needs": "supabase",
-        "tools": ["supabase_read_table"],
-        "needs_connection_for": ["supabase_read_table"],
+        "tools": ["supabase_read_table", "supabase_insert_row"],
+        "needs_connection_for": ["supabase_read_table", "supabase_insert_row"],
         "status": "ready",
         "connect_how": (
             "Supabase dashboard -> your project -> Project Settings -> API: "
@@ -49,8 +49,10 @@ SITES = {
             "and the anon public key (or the service_role key if you want to "
             "bypass row-level security). Save both in NOAH's Connections."
         ),
-        "notes": "Reading a table needs your Supabase connection (project "
-                 "ref + API key). Listing projects or tables, storage, and "
+        "notes": "Reading a table and inserting a new row (with your "
+                 "approval) need your Supabase connection (project "
+                 "ref + API key). Updating or deleting existing rows, "
+                 "listing projects or tables, storage, and "
                  "database status are not built yet. NOAH's own database "
                  "runs on Supabase, but that is not the same as acting on "
                  "YOUR Supabase account — that needs your token.",
@@ -126,7 +128,19 @@ UNSUPPORTED_SITES = {
     "linkedin": "LinkedIn needs a login and blocks automation; NOAH never signs in with passwords.",
     "youtube": "Uploading or commenting on YouTube needs a Google sign-in (OAuth); not connected.",
     "netflix": "Netflix has no public API and needs a login; nothing to act on.",
+    # Round 22 (daily mirror training 2026-12-22): "spotify gaana
+    # chalao" got the generic note — name the site honestly.
+    "spotify": "Spotify playback needs a login and a connected account; NOAH cannot play music as you.",
     "bank": "Banks block automation by design; NOAH can never act on a bank account.",
+    # Round 22: coding-profile / dashboard sites named in asks
+    # got the generic note — name the limit honestly.
+    "leetcode": "LeetCode profiles need your username and a tool that is not built yet; NOAH cannot sign in as you.",
+    "codeforces": "Codeforces ratings need your handle and a tool that is not built yet.",
+    "hackerrank": "HackerRank profiles need a login and a tool that is not built yet; NOAH cannot sign in as you.",
+    "geeksforgeeks": "GeeksforGeeks reading is not built yet; ask the topic in chat and I will explain it.",
+    "stackoverflow": "Stack Overflow search is not built yet; paste the error in chat and I will explain it.",
+    "vercel": "The Vercel dashboard needs your login; NOAH cannot open it as you.",
+    "render": "The Render dashboard needs your login; NOAH cannot open it as you.",
 }
 
 # tool -> (site key, connection needed to run it). None = no site/connection.
@@ -138,6 +152,7 @@ TOOL_SITE = {
     "github_write_file": ("github", "github"),
     "github_create_issue": ("github", "github"),
     "supabase_read_table": ("supabase", "supabase"),
+    "supabase_insert_row": ("supabase", "supabase"),
 }
 
 
