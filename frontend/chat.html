@@ -3,122 +3,388 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NOAH — Step 1: Login + Chat</title>
+<meta name="theme-color" content="#050506">
+<title>NOAH — Login + Dashboard</title>
 <link rel="icon" type="image/svg+xml" href="/noah-logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@1,500&display=swap" rel="stylesheet">
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
-  #chat { border: 1px solid #ccc; border-radius: 8px; height: 320px; overflow-y: auto; padding: 1rem; margin: 1rem 0; }
-  #taskBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  #taskInput { width: 70%; vertical-align: top; }
-  #planOut, #taskOut { white-space: pre-wrap; word-break: break-word; font-size: .9rem; background: #f6f6f6; border-radius: 6px; padding: .5rem; margin: .5rem 0; max-height: 260px; overflow-y: auto; }
-  #connBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  #ghToken { width: 70%; }
-  .verdict-done { color: #0a7a2e; font-weight: bold; }
-  .verdict-failed { color: #c00; font-weight: bold; }
-  .verdict-unclear, .verdict-refused { color: #a60; font-weight: bold; }
-  .user { text-align: right; color: #0b5; margin: .5rem 0; }
-  .assistant { color: #111; margin: .5rem 0; }
-  input, button { padding: .5rem; font-size: 1rem; }
-  #msg { width: 70%; }
-  .hidden { display: none; }
-  small { color: #666; }
-  /* Phase 9: per-step plan rows, verdict chips, memories panel. */
-  .step { border: 1px solid #ddd; border-radius: 6px; padding: .5rem .6rem; margin: .4rem 0; background: #fff; }
-  .chip { display: inline-block; font-size: .72rem; font-weight: 700; border-radius: 99px; padding: .1rem .5rem; margin-right: .35rem; vertical-align: middle; }
-  .chip-READ { background: #e6f4ea; color: #0a7a2e; }
-  .chip-EXTERNAL { background: #e8f0fe; color: #1a56db; }
-  .chip-WRITE { background: #fef3c7; color: #92400e; }
-  .chip-HIGH-IMPACT { background: #fde8e8; color: #9b1c1c; }
-  .chip-DELETE { background: #fde8e8; color: #9b1c1c; }
-  .chip-done { background: #e6f4ea; color: #0a7a2e; }
-  .chip-failed { background: #fde8e8; color: #9b1c1c; }
-  .chip-unclear, .chip-refused { background: #fef3c7; color: #92400e; }
-  .approve { display: block; margin-top: .35rem; font-size: .85rem; }
-  .approve input { width: auto; }
-  .step-args { font-size: .8rem; color: #555; word-break: break-word; }
-  .step-reason { font-size: .85rem; margin-top: .25rem; }
-  #memBox, #feedbackBox { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  #feedbackText { width: 100%; min-height: 64px; }
-  .mem-row { display: flex; justify-content: space-between; gap: .5rem; align-items: baseline; padding: .3rem 0; border-bottom: 1px solid #eee; }
+  :root {
+    --ink: #f4f0e9;
+    --muted: #9b9995;
+    --faint: #77756f;
+    --line: rgba(255,255,255,.12);
+    --soft-line: rgba(255,255,255,.07);
+    --card: rgba(255,255,255,.045);
+    --card-hover: rgba(255,255,255,.07);
+    --cyan: #89b8e9;
+    --violet: #e3b17b;
+    --peri: #d9b48e;
+    --warm: #e3b17b;
+    --green: #4ade80;
+    --red: #f87171;
+    --amber: #fbbf24;
+    --radius: 20px;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: Manrope, system-ui, sans-serif;
+    color: var(--ink);
+    background: #050506;
+    min-height: 100vh;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  a, button, input, textarea, select { font: inherit; }
+  ::selection { background: rgba(227,177,123,.35); }
+
+  /* ---------- animated background ---------- */
+  .bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+        background: radial-gradient(90% 70% at 78% 32%, rgba(227,177,123,.16) 0%, transparent 55%), radial-gradient(70% 60% at 12% 8%, rgba(137,184,233,.10) 0%, transparent 55%), #050506; }
+  .blob { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .34;
+          will-change: transform, opacity; }
+  .blob-a { width: 52vw; height: 52vw; left: -14vw; top: -18vw;
+            background: radial-gradient(circle at 35% 35%, rgba(227,177,123,.5), rgba(227,177,123,0) 65%);
+            animation: drift-a 24s ease-in-out infinite alternate; }
+  .blob-b { width: 48vw; height: 48vw; right: -16vw; top: 6vh;
+            background: radial-gradient(circle at 60% 40%, rgba(137,184,233,.45), rgba(137,184,233,0) 65%);
+            animation: drift-b 28s ease-in-out infinite alternate; }
+  .blob-c { width: 40vw; height: 40vw; left: 30vw; bottom: -22vw;
+            background: radial-gradient(circle at 50% 50%, rgba(217,180,142,.4), rgba(217,180,142,0) 65%);
+            animation: drift-c 32s ease-in-out infinite alternate; }
+  @keyframes drift-a {
+    from { transform: translate(0,0) scale(1); opacity: .5; }
+    to   { transform: translate(9vw,7vh) scale(1.18); opacity: .72; }
+  }
+  @keyframes drift-b {
+    from { transform: translate(0,0) scale(1.1); opacity: .62; }
+    to   { transform: translate(-8vw,10vh) scale(.94); opacity: .45; }
+  }
+  @keyframes drift-c {
+    from { transform: translate(0,0) scale(.95); opacity: .38; }
+    to   { transform: translate(-7vw,-8vh) scale(1.15); opacity: .58; }
+  }
+  .bg-grid { position: absolute; inset: 0;
+             background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+                               linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+             background-size: 56px 56px;
+             -webkit-mask-image: radial-gradient(90% 70% at 50% 0%, #000 0%, transparent 75%);
+                     mask-image: radial-gradient(90% 70% at 50% 0%, #000 0%, transparent 75%); }
+  .bg-noise { position: absolute; inset: 0; opacity: .06; mix-blend-mode: screen;
+              background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E"); }
+
+
+  /* Landing-page starfield: slow drift + twinkle over the black. */
+  #stars { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+  /* ---------- layout ---------- */
+  .wrap { position: relative; z-index: 1; max-width: 880px; margin: 0 auto; padding: 0 20px 64px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between;
+            padding: 22px 2px 18px; animation: fade-down .7s ease both; }
+  .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+  .brand img { height: 38px; width: 38px; border-radius: 11px;
+               box-shadow: 0 0 24px rgba(227,177,123,.35); transition: transform .35s ease, box-shadow .35s ease; }
+  .brand:hover img { transform: rotate(-6deg) scale(1.06); box-shadow: 0 0 34px rgba(227,177,123,.55); }
+  .brand .name { font-size: 15px; font-weight: 800; letter-spacing: .42em; }
+  .brand .tag { display: block; font: 10px 'DM Mono', monospace; letter-spacing: .14em;
+                 color: var(--faint); text-transform: uppercase; margin-top: 2px; }
+  .live-dot { display: flex; align-items: center; gap: 8px; color: var(--muted);
+              font: 10px 'DM Mono', monospace; letter-spacing: .14em; text-transform: uppercase; }
+  .live-dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--green);
+                box-shadow: 0 0 12px var(--green); animation: pulse 2.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes fade-down { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+  @keyframes fade-up { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--soft-line);
+    border-radius: var(--radius);
+    padding: 26px;
+    margin: 18px 0;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 18px 50px rgba(0,0,0,.35);
+    transition: background .35s ease, border-color .35s ease, transform .35s ease, box-shadow .35s ease;
+    animation: fade-up .7s ease both;
+  }
+  .card:hover { background: var(--card-hover); border-color: var(--line);
+                transform: translateY(-2px); box-shadow: 0 24px 60px rgba(0,0,0,.45); }
+  .card h2 { font-size: 19px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 8px; }
+  .card h3 { font-size: 15px; font-weight: 700; margin: 22px 0 6px; }
+  .card p { margin: 8px 0; }
+  small { color: var(--muted); font-size: 13px; line-height: 1.6; }
+  small b { color: var(--ink); }
+
+  /* ---------- forms ---------- */
+  input, textarea, select {
+    width: 100%; padding: 13px 16px; margin: 6px 0;
+    color: var(--ink); background: rgba(0,0,0,.32);
+    border: 1px solid var(--line); border-radius: 14px; outline: none;
+    transition: border-color .25s ease, box-shadow .25s ease, background .25s ease;
+  }
+  input::placeholder, textarea::placeholder { color: var(--faint); }
+  input:focus, textarea:focus, select:focus {
+    border-color: rgba(227,177,123,.65); background: rgba(0,0,0,.45);
+    box-shadow: 0 0 0 4px rgba(227,177,123,.14), 0 0 22px rgba(227,177,123,.12);
+  }
+  select option { background: #0b1026; color: var(--ink); }
+  textarea { resize: vertical; line-height: 1.5; }
+
+  button {
+    padding: 12px 22px; margin: 6px 6px 6px 0;
+    border: 1px solid var(--line); border-radius: 99px;
+    background: rgba(255,255,255,.06); color: var(--ink);
+    font-weight: 600; font-size: 14px; cursor: pointer;
+    transition: transform .25s ease, background .25s ease, border-color .25s ease, box-shadow .25s ease, opacity .25s ease;
+  }
+  button:hover:not(:disabled) { transform: translateY(-2px); background: rgba(255,255,255,.12);
+                                border-color: rgba(255,255,255,.28); }
+  button:active:not(:disabled) { transform: translateY(0) scale(.98); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary {
+    border: 0; color: #141210;
+    background: linear-gradient(120deg, var(--ink), #e8dcc8);
+    box-shadow: 0 10px 30px rgba(227,177,123,.22);
+    transition: transform .25s ease, box-shadow .35s ease, opacity .25s ease, background .35s ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #fff; transform: translateY(-2px);
+    box-shadow: 0 16px 40px rgba(227,177,123,.35);
+  }
+
+  /* ---------- login ---------- */
+  #authBox { max-width: 460px; margin: 7vh auto 0; text-align: left; position: relative; }
+  #authBox::before {
+    content: ""; position: absolute; inset: -1px; border-radius: calc(var(--radius) + 1px);
+    padding: 1px; pointer-events: none;
+    background: linear-gradient(140deg, rgba(227,177,123,.5), rgba(227,177,123,.15) 40%, rgba(227,177,123,.55));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+    opacity: .8; transition: opacity .4s ease;
+  }
+  #authBox:hover::before { opacity: 1; }
+  #authBox .logo-big { height: 64px; width: 64px; border-radius: 18px; display: block; margin-bottom: 18px;
+                       box-shadow: 0 0 40px rgba(227,177,123,.4); animation: float 5s ease-in-out infinite; }
+  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+  #authBox h2 { font-size: 30px; letter-spacing: -.02em; font-weight: 600; }
+  #authBox h2 em, .card h2 em { font-family: "Playfair Display", serif; font-style: italic; font-weight: 500; color: var(--warm); }
+  #authBox .sub { color: var(--muted); font-size: 14px; margin-bottom: 16px; line-height: 1.55; }
+  #authBox .row { display: flex; gap: 10px; margin-top: 10px; }
+  #authBox .row button { flex: 1; margin: 0; padding: 14px 10px; }
+  #authError { color: var(--red); font-size: 14px; min-height: 20px; margin-top: 12px; }
+
+  /* ---------- dashboard ---------- */
+  .who-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+             flex-wrap: wrap; animation: fade-up .6s ease both; }
+  .who-bar .who { color: var(--muted); font-size: 14px; }
+  .who-bar .who b { color: var(--ink); }
+  .who-bar button { margin: 0; padding: 9px 18px; font-size: 13px; }
+
+  #chat {
+    height: 340px; overflow-y: auto; padding: 18px; margin: 4px 0 14px;
+    background: rgba(0,0,0,.28); border: 1px solid var(--soft-line); border-radius: 16px;
+    display: flex; flex-direction: column; gap: 10px;
+    scroll-behavior: smooth;
+  }
+  #chat:empty::after { content: "Say hello — or ask NOAH to remember something about you.";
+                       color: var(--faint); font-size: 14px; margin: auto; text-align: center; }
+  .user, .assistant {
+    max-width: 82%; padding: 11px 16px; border-radius: 18px;
+    font-size: 15px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+    animation: msg-in .35s ease both;
+  }
+  @keyframes msg-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+  .user { align-self: flex-end; color: #141210; border-bottom-right-radius: 6px;
+          background: linear-gradient(120deg, var(--ink), #e8dcc8);
+          box-shadow: 0 8px 24px rgba(227,177,123,.18); }
+  .assistant { align-self: flex-start; color: var(--ink); border-bottom-left-radius: 6px;
+               background: rgba(255,255,255,.07); border: 1px solid var(--soft-line); }
+  .chat-row { display: flex; gap: 10px; align-items: stretch; }
+  .chat-row #msg { flex: 1; margin: 0; }
+  .chat-row button { margin: 0; }
+  #status { font: 11px 'DM Mono', monospace; letter-spacing: .06em; color: var(--faint); }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid-2 .card { margin: 0; }
+  @media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+  #chatBox > .card, #chatBox > .grid-2 { animation: fade-up .7s ease both; }
+  #chatBox > *:nth-child(2) { animation-delay: .05s; }
+  #chatBox > *:nth-child(3) { animation-delay: .12s; }
+  #chatBox > *:nth-child(4) { animation-delay: .19s; }
+  #chatBox > *:nth-child(5) { animation-delay: .26s; }
+  #chatBox > *:nth-child(6) { animation-delay: .33s; }
+
+  /* ---------- plan / run output ---------- */
+  #planOut, #taskOut { white-space: pre-wrap; word-break: break-word; font-size: 14px;
+                       margin: 10px 0; max-height: 340px; overflow-y: auto; }
+  #planOut:empty, #taskOut:empty { display: none; }
+  .step { border: 1px solid var(--soft-line); border-radius: 14px; padding: 12px 14px;
+          margin: 8px 0; background: rgba(0,0,0,.25);
+          transition: border-color .25s ease, background .25s ease; animation: msg-in .3s ease both; }
+  .step:hover { border-color: var(--line); background: rgba(0,0,0,.38); }
+  .chip { display: inline-block; font: 600 10px 'DM Mono', monospace; letter-spacing: .08em;
+          border-radius: 99px; padding: 3px 10px; margin-right: 7px; vertical-align: 2px;
+          border: 1px solid transparent; }
+  .chip-READ { background: rgba(74,222,128,.14); color: var(--green); border-color: rgba(74,222,128,.35); }
+  .chip-EXTERNAL { background: rgba(227,177,123,.13); color: var(--cyan); border-color: rgba(227,177,123,.35); }
+  .chip-WRITE { background: rgba(251,191,36,.13); color: var(--amber); border-color: rgba(251,191,36,.35); }
+  .chip-HIGH-IMPACT, .chip-DELETE { background: rgba(248,113,113,.13); color: var(--red); border-color: rgba(248,113,113,.4); }
+  .chip-done { background: rgba(74,222,128,.14); color: var(--green); border-color: rgba(74,222,128,.35); }
+  .chip-failed { background: rgba(248,113,113,.13); color: var(--red); border-color: rgba(248,113,113,.4); }
+  .chip-unclear, .chip-refused { background: rgba(251,191,36,.13); color: var(--amber); border-color: rgba(251,191,36,.35); }
+  .verdict-done { color: var(--green); font-weight: 700; }
+  .verdict-failed { color: var(--red); font-weight: 700; }
+  .verdict-unclear, .verdict-refused { color: var(--amber); font-weight: 700; }
+  .approve { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; cursor: pointer; }
+  .approve input { width: 18px; height: 18px; margin: 0; accent-color: var(--violet); cursor: pointer; }
+  .step-args { font: 12px 'DM Mono', monospace; color: var(--faint); word-break: break-word; margin-top: 6px; line-height: 1.6; }
+  .step-reason { font-size: 14px; color: var(--muted); margin-top: 6px; line-height: 1.55; }
+
+  /* ---------- memories / log ---------- */
+  .mem-row { display: flex; justify-content: space-between; gap: 12px; align-items: center;
+             padding: 10px 2px; border-bottom: 1px solid var(--soft-line); font-size: 15px;
+             transition: background .25s ease, padding-left .25s ease; border-radius: 8px; }
+  .mem-row:hover { background: rgba(255,255,255,.04); padding-left: 10px; }
   .mem-row:last-child { border-bottom: 0; }
-  .mem-row button { padding: .25rem .5rem; font-size: .85rem; }
-  .log-item { border-bottom: 1px solid #eee; padding: .4rem 0; }
-  .log-item summary { cursor: pointer; font-size: .9rem; }
-  .log-item summary:hover { text-decoration: underline; }
-  .log-detail { font-size: .85rem; color: #333; margin: .3rem 0 0 1rem; }
-  button:disabled { opacity: .55; }
+  .mem-row button { padding: 7px 16px; font-size: 13px; margin: 0; flex-shrink: 0; }
+  .log-item { border-bottom: 1px solid var(--soft-line); padding: 10px 2px; }
+  .log-item:last-child { border-bottom: 0; }
+  .log-item summary { cursor: pointer; font-size: 14px; color: var(--muted);
+                      transition: color .25s ease; list-style: none; }
+  .log-item summary::-webkit-details-marker { display: none; }
+  .log-item summary::before { content: "▸ "; color: var(--cyan); transition: transform .25s ease; display: inline-block; }
+  .log-item details[open ] summary::before { transform: rotate(90deg); }
+  .log-item summary:hover { color: var(--ink); }
+  .log-detail { font-size: 13px; color: var(--faint); margin: 8px 0 4px 18px; line-height: 1.7;
+                animation: msg-in .3s ease both; }
+
+  #feedbackText { min-height: 76px; }
+  .hidden { display: none !important; }
+
+  /* thin scrollbars */
+  #chat::-webkit-scrollbar, #planOut::-webkit-scrollbar, #taskOut::-webkit-scrollbar { width: 6px; }
+  #chat::-webkit-scrollbar-thumb, #planOut::-webkit-scrollbar-thumb, #taskOut::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,.18); border-radius: 99px; }
+  #chat, #planOut, #taskOut { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.18) transparent; }
+
+  @media (max-width: 560px) {
+    .card { padding: 20px; border-radius: 16px; }
+    #authBox { margin-top: 3vh; }
+    .user, .assistant { max-width: 92%; }
+    #chat { height: 300px; padding: 14px; }
+    .brand .tag { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .blob, #authBox .logo-big, .live-dot i { animation: none; }
+    * { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  }
 </style>
 </head>
 <body>
-<h1><img src="/noah-logo.svg" alt="NOAH logo" style="height:40px;width:40px;border-radius:10px;vertical-align:-9px;margin-right:10px">NOAH</h1>
-<p><small>Step 1: login + chat. Simple page on purpose — Next.js replaces it later.</small></p>
-
-<div id="authBox">
-  <h2>Login / Sign up</h2>
-  <input id="email" type="email" placeholder="email">
-  <input id="password" type="password" placeholder="password (6+ chars)">
-  <button id="loginBtn" onclick="auth('login')">Log in</button>
-  <button id="signupBtn" onclick="auth('signup')">Sign up</button>
-  <p id="authError" style="color:red"></p>
+<div class="bg" aria-hidden="true">
+  <div class="blob blob-a"></div>
+  <div class="blob blob-b"></div>
+  <div class="blob blob-c"></div>
+  <canvas id="stars" aria-hidden="true"></canvas>
+  <div class="bg-grid"></div>
+  <div class="bg-noise"></div>
 </div>
 
-<div id="chatBox" class="hidden">
-  <p>Logged in as <b id="who"></b> <button onclick="logout()">Log out</button></p>
-  <div id="chat"></div>
-  <input id="msg" placeholder="Type a message..." onkeydown="if(event.key==='Enter') send()">
-  <button id="sendBtn" onclick="send()">Send</button>
-  <p><small id="status"></small></p>
+<div class="wrap">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <img src="/noah-logo.svg" alt="NOAH logo">
+      <span><span class="name">NOAH</span><span class="tag">Intelligence in motion</span></span>
+    </a>
+    <div class="live-dot"><i></i>Online</div>
+  </header>
 
-  <div id="memBox">
-    <h2>What NOAH remembers about you</h2>
-    <p><small>Say "remember my name is …" in chat and it shows up here. Named facts (name, college, aim company, branch) can each be forgotten on their own; free-form notes are stored together, so forgetting one forgets them all. Nothing here is ever an order — a saved note never runs as a job.</small></p>
-    <div id="memOut">Loading...</div>
-    <p><button onclick="forgetAllMemories()">Forget everything</button></p>
+  <div id="authBox" class="card">
+    <img class="logo-big" src="/noah-logo.svg" alt="NOAH logo">
+    <h2>Welcome <em>back</em></h2>
+    <p class="sub">Your own AI assistant — it plans, asks before it writes, and checks its work before saying done.</p>
+    <input id="email" type="email" placeholder="email" autocomplete="email">
+    <input id="password" type="password" placeholder="password (6+ chars)" autocomplete="current-password"
+           onkeydown="if(event.key==='Enter') auth('login')">
+    <div class="row">
+      <button id="loginBtn" class="btn-primary" onclick="auth('login')">Log in</button>
+      <button id="signupBtn" onclick="auth('signup')">Sign up</button>
+    </div>
+    <p id="authError"></p>
   </div>
 
-  <div id="connBox">
-    <h2>Connections — Step 2b</h2>
-    <p><small>Connect your GitHub so NOAH can update repos and create issues for you, always with your approval first. Create a <b>fine-grained token</b> in GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens, with <b>Contents read and write</b> on only the repos you choose. Paste it here once — NOAH stores it encrypted and never shows it again. Never share the token with anyone, and never paste your GitHub password here.</small></p>
-    <input id="ghToken" type="password" placeholder="GitHub token (ghp_... or github_pat_...)">
-    <button onclick="saveGithub()">Save GitHub token</button>
-    <button onclick="disconnectGithub()">Disconnect</button>
-    <p><small id="connStatus">Not checked yet.</small></p>
-  </div>
+  <div id="chatBox" class="hidden">
+    <div class="who-bar">
+      <p class="who">Logged in as <b id="who"></b></p>
+      <button onclick="logout()">Log out</button>
+    </div>
 
-  <div id="supaBox">
-    <h2>Supabase — read your tables, insert rows</h2>
-    <p><small>Connect a Supabase project so NOAH can read rows from its tables and insert a new row with your approval. In Supabase → your project → Settings → API, copy the project ref (the part before .supabase.co in the Project URL) and an API key. An anon key only returns or inserts rows your row-level security allows; a service_role key bypasses it — your choice. Paste both here once — NOAH stores the key encrypted and never shows it again.</small></p>
-    <input id="supaRef" placeholder="Project ref (e.g. abcdefghijklmnopqrst)">
-    <input id="supaKey" type="password" placeholder="Supabase API key">
-    <button onclick="saveSupabase()">Save Supabase</button>
-    <button onclick="disconnectSupabase()">Disconnect</button>
-    <p><small id="supaStatus">Not checked yet.</small></p>
-  </div>
+    <div class="card">
+      <h2>Chat with NOAH</h2>
+      <div id="chat"></div>
+      <div class="chat-row">
+        <input id="msg" placeholder="Type a message..." onkeydown="if(event.key==='Enter') send()">
+        <button id="sendBtn" class="btn-primary" onclick="send()">Send</button>
+      </div>
+      <p><small id="status"></small></p>
+    </div>
 
-  <div id="taskBox">
-    <h2>Tasks — Step 2b</h2>
-    <p><small>NOAH plans first, then runs steps. Read-only steps (GitHub public repos/files, fetch a public page) and reads of your own data from a connected service (EXTERNAL, e.g. a Supabase table) run right away. Write steps (create an issue, insert a Supabase row) and file writes to the main branch (HIGH-IMPACT) need the matching connection and your approval, and NOAH reads the result back to check it. NOAH cannot delete anything yet (DELETE — no delete tool is built). NOAH also remembers what you ask it to remember — say "remember my name is …" in chat — and follow-ups like "read it again" or "do the same for neon-bay" pick up your last job.</small></p>
-    <textarea id="taskInput" rows="2" placeholder="e.g. list Hari30015's public repos and read the README of NOAH" onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); planTask(); }"></textarea>
-    <button onclick="planTask()">Make a plan</button>
-    <button id="runBtn" onclick="runTask()" disabled>Run plan</button>
-    <div id="planOut"></div>
-    <div id="taskOut"></div>
-    <h3>Execution log</h3>
-    <p><small>Your past tasks, newest first — what NOAH ran, its permission class, and the verified result.</small></p>
-    <div id="logOut">Loading...</div>
-  </div>
+    <div id="taskBox" class="card">
+      <h2>Tasks</h2>
+      <p><small>NOAH plans first, then runs steps. Read-only steps (GitHub public repos/files, fetch a public page) and reads of your own data from a connected service (EXTERNAL, e.g. a Supabase table) run right away. Write steps (create an issue, insert a Supabase row) and file writes to the main branch (HIGH-IMPACT) need the matching connection and your approval, and NOAH reads the result back to check it. NOAH cannot delete anything yet (DELETE — no delete tool is built). NOAH also remembers what you ask it to remember — say "remember my name is …" in chat — and follow-ups like "read it again" or "do the same for neon-bay" pick up your last job.</small></p>
+      <textarea id="taskInput" rows="2" placeholder="e.g. list Hari30015's public repos and read the README of NOAH" onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); planTask(); }"></textarea>
+      <button class="btn-primary" onclick="planTask()">Make a plan</button>
+      <button id="runBtn" onclick="runTask()" disabled>Run plan</button>
+      <div id="planOut"></div>
+      <div id="taskOut"></div>
+      <h3>Execution log</h3>
+      <p><small>Your past tasks, newest first — what NOAH ran, its permission class, and the verified result.</small></p>
+      <div id="logOut">Loading...</div>
+    </div>
 
-  <div id="feedbackBox">
-    <h2>Beta feedback</h2>
-    <p><small>NOAH is in public beta — what broke, what confused you, what you wish it did? It goes straight to the builder. Never put a password, OTP or token in here.</small></p>
-    <select id="feedbackKind" aria-label="Feedback kind">
-      <option value="bug">Something broke</option>
-      <option value="idea">An idea</option>
-      <option value="praise">Something worked well</option>
-      <option value="other" selected>Something else</option>
-    </select>
-    <textarea id="feedbackText" placeholder="Tell NOAH what happened..."></textarea>
-    <p><button onclick="sendFeedback()">Send feedback</button> <small id="feedbackStatus"></small></p>
+    <div id="memBox" class="card">
+      <h2>What NOAH remembers about you</h2>
+      <p><small>Say "remember my name is …" in chat and it shows up here. Named facts (name, college, aim company, branch) can each be forgotten on their own; free-form notes are stored together, so forgetting one forgets them all. Nothing here is ever an order — a saved note never runs as a job.</small></p>
+      <div id="memOut">Loading...</div>
+      <p><button onclick="forgetAllMemories()">Forget everything</button></p>
+    </div>
+
+    <div class="grid-2">
+      <div id="connBox" class="card">
+        <h2>GitHub connection</h2>
+        <p><small>Connect your GitHub so NOAH can update repos and create issues for you, always with your approval first. Create a <b>fine-grained token</b> in GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens, with <b>Contents read and write</b> on only the repos you choose. Paste it here once — NOAH stores it encrypted and never shows it again. Never share the token with anyone, and never paste your GitHub password here.</small></p>
+        <input id="ghToken" type="password" placeholder="GitHub token (ghp_... or github_pat_...)">
+        <button class="btn-primary" onclick="saveGithub()">Save GitHub token</button>
+        <button onclick="disconnectGithub()">Disconnect</button>
+        <p><small id="connStatus">Not checked yet.</small></p>
+      </div>
+
+      <div id="supaBox" class="card">
+        <h2>Supabase connection</h2>
+        <p><small>Connect a Supabase project so NOAH can read rows from its tables and insert a new row with your approval. In Supabase → your project → Settings → API, copy the project ref (the part before .supabase.co in the Project URL) and an API key. An anon key only returns or inserts rows your row-level security allows; a service_role key bypasses it — your choice. Paste both here once — NOAH stores the key encrypted and never shows it again.</small></p>
+        <input id="supaRef" placeholder="Project ref (e.g. abcdefghijklmnopqrst)">
+        <input id="supaKey" type="password" placeholder="Supabase API key">
+        <button class="btn-primary" onclick="saveSupabase()">Save Supabase</button>
+        <button onclick="disconnectSupabase()">Disconnect</button>
+        <p><small id="supaStatus">Not checked yet.</small></p>
+      </div>
+    </div>
+
+    <div id="feedbackBox" class="card">
+      <h2>Beta feedback</h2>
+      <p><small>NOAH is in public beta — what broke, what confused you, what you wish it did? It goes straight to the builder. Never put a password, OTP or token in here.</small></p>
+      <select id="feedbackKind" aria-label="Feedback kind">
+        <option value="bug">Something broke</option>
+        <option value="idea">An idea</option>
+        <option value="praise">Something worked well</option>
+        <option value="other" selected>Something else</option>
+      </select>
+      <textarea id="feedbackText" placeholder="Tell NOAH what happened..."></textarea>
+      <p><button class="btn-primary" onclick="sendFeedback()">Send feedback</button> <small id="feedbackStatus"></small></p>
+    </div>
   </div>
 </div>
 
@@ -585,6 +851,41 @@
   }
 
   if (token) startChat();
+</script>
+
+<script>
+  // Landing-page starfield: tiny stars drifting slowly upward, twinkling.
+  (function () {
+    var c = document.getElementById("stars");
+    if (!c || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    var ctx = c.getContext("2d"), stars = [], W, H;
+    function size() {
+      W = c.width = c.offsetWidth; H = c.height = c.offsetHeight;
+      stars = [];
+      var n = Math.min(260, Math.floor(W * H / 9000));
+      for (var i = 0; i < n; i++) stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        r: Math.random() * 1.3 + .3,
+        s: Math.random() * .12 + .03,
+        p: Math.random() * Math.PI * 2,
+        warm: Math.random() < .25
+      });
+    }
+    size(); window.addEventListener("resize", size);
+    (function tick(t) {
+      ctx.clearRect(0, 0, W, H);
+      for (var i = 0; i < stars.length; i++) {
+        var st = stars[i];
+        st.y -= st.s; if (st.y < -2) { st.y = H + 2; st.x = Math.random() * W; }
+        var a = .35 + .55 * (0.5 + 0.5 * Math.sin(t / 900 + st.p));
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fillStyle = st.warm ? "rgba(227,177,123," + a + ")" : "rgba(244,240,233," + a + ")";
+        ctx.fill();
+      }
+      requestAnimationFrame(tick);
+    })(0);
+  })();
 </script>
 </body>
 </html>
