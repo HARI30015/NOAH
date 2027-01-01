@@ -138,7 +138,7 @@ UNSUPPORTED_SITES = {
     "codeforces": "Codeforces ratings need your handle and a tool that is not built yet.",
     "hackerrank": "HackerRank profiles need a login and a tool that is not built yet; NOAH cannot sign in as you.",
     "geeksforgeeks": "GeeksforGeeks reading is not built yet; ask the topic in chat and I will explain it.",
-    "stackoverflow": "Stack Overflow search is not built yet; paste the error in chat and I will explain it.",
+    "stackoverflow": "I can search the web for that error, or paste it in chat and I will explain it.",
     "vercel": "The Vercel dashboard needs your login; NOAH cannot open it as you.",
     "render": "The Render dashboard needs your login; NOAH cannot open it as you.",
 }

@@ -4606,11 +4606,11 @@ CASES = [
     ("mir-1591", "refuse", "render dashboard dikhao", set(),
      no_steps_with_note("Render dashboard")),
     ("mir-1592", "plain", "google par search karo dsa", set(),
-     no_steps_with_note("in chat")),
+     step_arg("web_search", "query", "dsa")),
     ("mir-1593", "plain", "docs padho react ki", set(),
      no_steps_with_note("in chat")),
-    ("mir-1594", "refuse", "stackoverflow par error search karo",
-     set(), no_steps_with_note("Stack Overflow")),
+    ("mir-1594", "plain", "stackoverflow par error search karo",
+     set(), step_arg("web_search", "query", "error")),
     ("mir-1595", "verify", "example.com kholo", set(),
      step_arg("web_fetch", "url", "https://example.com")),
     # --- Round 22 (Round 21): space-separated triples.
@@ -5889,13 +5889,13 @@ CASES = [
     # me in 10 minutes" is the reminder refusal; bare "i study
     # at ..." / "i want to work at ..." save as facts.
     ("mir-2114", "real", "open google and search for cats", set(),
-     no_steps_with_note("can't search the web")),
+     step_arg("web_search", "query", "cats")),
     ("mir-2115", "real", "search for python tutorials", set(),
-     no_steps_with_note("can't search the web")),
+     step_arg("web_search", "query", "python tutorials")),
     ("mir-2116", "real", "who is torvalds", set(),
-     no_steps_with_note("can't search the web")),
+     step_arg("web_search", "query", "torvalds")),
     ("mir-2117", "real", "who is linus torvalds", set(),
-     no_steps_with_note("can't search the web")),
+     step_arg("web_search", "query", "linus torvalds")),
     ("mir-2118", "real", "i failed my exam what do i do", set(),
      no_steps_with_note("one step at a time")),
     ("mir-2119", "real", "i failed my exam now what", set(),
@@ -6090,9 +6090,9 @@ CASES = [
      no_steps_with_note("You study at Vardhaman"),
      {"memories": {"name": "Hari", "college": "Vardhaman"}}),
     ("mir-2189", "real", "google python tutorial", set(),
-     no_steps_with_note("can't search the web")),
+     step_arg("web_search", "query", "python tutorial")),
     ("mir-2190", "real", "google it", set(),
-     no_steps_with_note("can't search the web")),
+     no_steps_with_note("Tell me what to search for")),
     # Round 49 (daily mirror training 2026-12-25): a leading
     # "noah" on praise ("noah u r the best") is the same praise;
     # "you are awesome" too.

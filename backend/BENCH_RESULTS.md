@@ -5444,3 +5444,36 @@ advice block returns early, so fixing the rest needs it to fall
 through instead of returning; MAX config still not wired into the
 planner or chat; bench full PASS quota/fetch-bound as above;
 nothing pushed — push needs his explicit yes.
+
+
+## 2027-01-01 evening — MAX behaviour wired + NOAH's own web search (Hari's order)
+
+Hari: NOAH must perform as a separate AI, connected to the world
+and daily updates, giving its own answer — not through another AI.
+Built locally, not pushed yet:
+
+- MAX configuration wired: main.py imports max_config;
+  chat_system_prompt() leads chat calls, planner_prompt_rules()
+  in the Gemini planner prompt.
+- New tool web_search (READ): Bing HTML results, free, no key
+  (DuckDuckGo HTML answers this host with a bot challenge, HTTP
+  202 — checked). Top results as title/url/snippet; verifier
+  marks done only with results back.
+- Rule planner plans web_search for explicit search asks, who-is
+  lookups and Hinglish forms, pure or mixed ("list my repos and
+  search for cats" keeps both halves). Bare "google it" asks for
+  the topic. Secret searches stay refused (disclosure guard
+  extended to search/find forms — adv-101 caught the gap).
+- Chat: world/current questions (latest news, daily updates,
+  who-is, explicit search) trigger NOAH's own search first; the
+  answer is composed from the results with sources named — by
+  NOAH itself (model "noah-search") when no model key answers.
+- 8 mirror cases updated from the old can't-search refusal to the
+  real search step; 6 new hard cases adv-99..104.
+- Scores: eval green, hard 251/251 + branch PASS, mirror
+  3178/3178, bench plan 153/153 exact, Phase 8 18/18, Phase 9
+  27/27, Phase 10 27/27. Local live test: chat "latest news
+  today" answered from NOAH's own search; search task planned,
+  ran, verified done with 8 results.
+- Open: Hari wants NOAH's answers not through Gemini at all —
+  own small model inside NOAH being tested locally next.

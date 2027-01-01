@@ -18,9 +18,9 @@ data belong to Meta and are not available to copy. NOAH still runs on
 Gemini through the API; this file only teaches NOAH the same working
 rules. See MAX_CONFIGURATION.md for the honest version of that limit.
 
-Wiring: main.py does not import this module yet. The exact edits to
-wire it in are listed in MAX_CONFIGURATION.md (wiring checklist).
-Until then this file is only used by the training suites.
+Wiring: WIRED 2027-01-01 at Hari's order — main.py imports this
+module; chat_system_prompt() leads every chat call and
+planner_prompt_rules() sits in the Gemini planner prompt.
 """
 
 # ---------------------------------------------------------------------------

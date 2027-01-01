@@ -81,12 +81,18 @@ what it refuses. Those rules can be written down, tested, and improved
 day by day — which is exactly what the daily training does — but they
 will make NOAH behave *like* MAX, never *be* MAX.
 
-## Wiring checklist
+## Wiring checklist — DONE 2027-01-01
 
-`main.py` does not import `max_config.py` yet. These are the exact
-small edits for a later step (line numbers are as of 2026-12-18; find
-each spot by function name, not by line number, since other edits may
-shift them):
+Wired at Hari's order on 2027-01-01 ("wire the MAX behaviour and
+add web search", then: NOAH connected to the world and daily
+updates, giving its own answer, not through another AI). main.py
+imports max_config; chat_system_prompt() leads every chat call;
+planner_prompt_rules() sits in the Gemini planner prompt. The same
+build added NOAH's own web search (tools.web_search, Bing HTML,
+free): chat searches first for world/current questions and answers
+in its own words with sources — composed by NOAH itself from the
+results when no model answers. The original checklist is kept below
+as the record of what was done.
 
 1. **Import — top of `main.py`, next to `from tools import ...`:**
    ```python
