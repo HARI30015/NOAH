@@ -102,7 +102,7 @@ def _load():
         _llm = Llama(
             model_path=path,
             n_ctx=1024,
-            n_threads=max(1, os.cpu_count() or 2),
+            n_threads=2,  # more threads thrash the throttled free CPU (tested 2027-01-02)
             verbose=False,
         )
     except BrainUnavailable:
