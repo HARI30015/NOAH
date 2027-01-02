@@ -1436,11 +1436,11 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
     # results itself, or says so plainly — never a fake answer.
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT role, content FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 6",
+            "SELECT role, content FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 4",
             (user["id"],),
         ).fetchall()
     _messages = [
-        {"role": r["role"], "content": r["content"][:300]}
+        {"role": r["role"], "content": r["content"][:200]}
         for r in reversed(rows)
         if r["role"] in ("user", "assistant")
     ]

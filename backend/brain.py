@@ -134,7 +134,7 @@ def status():
     return {"brain": _state, "brain_error": _error or None}
 
 
-def ask(messages, max_tokens=90):
+def ask(messages, max_tokens=60):
     """Answer chat messages with NOAH's own brain.
 
     `messages` is a list of {"role", "content"} dicts without the
@@ -148,6 +148,7 @@ def ask(messages, max_tokens=90):
             + messages,
             max_tokens=max_tokens,
             temperature=0.6,
+            repeat_penalty=1.15,
         )
     text = out["choices"][0]["message"]["content"].strip()
     if not text:
