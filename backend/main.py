@@ -47,7 +47,7 @@ from pathlib import Path
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -1240,6 +1240,39 @@ def chat_history(user=Depends(get_current_user)):
     return [{"role": r["role"], "content": r["content"], "created_at": r["created_at"]} for r in rows]
 
 
+def _instant_chat_reply(message):
+    """Instant NOAH answers for common asks — no brain wait.
+
+    Hari's order (2027-01-02): everything inside the NOAH link.
+    Greetings, identity, thanks and what-can-you-do are answered
+    by NOAH itself at once; the brain handles the rest. Whole
+    message must match, so "hi, remember my name is Hari" still
+    goes to memory, never here.
+    """
+    norm = _norm_instruction(message).strip(" .!?")
+    if norm in ("hi", "hello", "hey", "namaste", "hi noah", "hello noah",
+                "hey noah", "good morning", "good evening", "good afternoon"):
+        return ("Hi! I am NOAH, your AI assistant. Ask me anything, "
+                "or give me a job — list your repos, search the web, "
+                "remember things for you.")
+    if norm in ("who are you", "what is your name", "your name",
+                "who r u", "introduce yourself"):
+        return ("I am NOAH, a public AI assistant. I answer myself — "
+                "my own brain, my own web search, my own memory. "
+                "Anyone can use me free at this link.")
+    if norm in ("thanks", "thank you", "thanks noah", "thank you noah",
+                "thanku", "great", "nice", "good", "super"):
+        return "Anytime — tell me the next job whenever you are ready."
+    if norm in ("what can you do", "what do you do", "help",
+                "your features", "what are your features"):
+        return ("I can chat and answer questions myself, search the "
+                "web for the latest news and facts with sources, "
+                "remember things about you, list and read your "
+                "GitHub repos, and run jobs behind your approval — "
+                "writes always ask you first, and I never delete.")
+    return None
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest, user=Depends(get_current_user)):
     message = req.message.strip()
@@ -1249,6 +1282,10 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
     # allowance; a rejected (empty) message above never reaches here.
     _beta_check_and_count(user["id"], "chat")
     save_message(user["id"], "user", message)
+    _instant = _instant_chat_reply(message)
+    if _instant is not None:
+        save_message(user["id"], "assistant", _instant)
+        return ChatResponse(reply=_instant, model="noah")
 
     # Phase 6 — memory: remember/forget/recall work in chat even
     # while the Gemini key is dead (the key is the user's to set).
@@ -1481,6 +1518,81 @@ def chat(req: ChatRequest, user=Depends(get_current_user)):
     save_message(user["id"], "assistant", reply)
     return ChatResponse(reply=reply, model=model)
 
+
+
+@app.post("/chat/stream")
+def chat_stream(req: ChatRequest, user=Depends(get_current_user)):
+    """Chat with words streaming as NOAH's brain thinks.
+
+    Memory, search and instant asks delegate to chat() whole and
+    arrive as one piece; general chat streams from the brain so
+    the first words show in seconds on the free host.
+    """
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is empty")
+
+    def _sse(text):
+        return f"data: {json.dumps({'piece': text})}\n\n"
+
+    _delegate = (
+        _instant_chat_reply(message) is not None
+        or _chat_search_query(message)
+        or noah_memory.parse_remembers(message, _norm_instruction(message))
+        or noah_memory.recall_answer(message, _get_memories(user["id"]))
+    )
+    if _delegate:
+        result = chat(req, user)
+
+        def _one():
+            yield _sse(result.reply)
+            yield f"data: {json.dumps({'done': True, 'model': result.model})}\n\n"
+
+        return StreamingResponse(_one(), media_type="text/event-stream")
+
+    _beta_check_and_count(user["id"], "chat")
+    save_message(user["id"], "user", message)
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT role, content FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 4",
+            (user["id"],),
+        ).fetchall()
+    _messages = [
+        {"role": r["role"], "content": r["content"][:200]}
+        for r in reversed(rows)
+        if r["role"] in ("user", "assistant")
+    ]
+    try:
+        _saved = noah_memory.format_memories(_get_memories(user["id"]))
+    except Exception:  # noqa: BLE001
+        _saved = ""
+    if _saved and _messages and _messages[-1]["role"] == "user":
+        _messages[-1] = {
+            "role": "user",
+            "content": f"Things the user asked you to remember: {_saved}.\n\nMy message: {message}",
+        }
+
+    def _gen():
+        parts = []
+        try:
+            for piece in noah_brain.ask_stream(_messages):
+                parts.append(piece)
+                yield _sse(piece)
+            model = noah_brain.MODEL_NAME
+        except Exception:  # noqa: BLE001 - honest fallback
+            logging.exception("NOAH brain stream failed")
+            reply = (
+                "My own brain is still warming up on the server — "
+                "give me a minute and ask again. Memory, search and "
+                "tasks work right now."
+            )
+            parts = [reply]
+            yield _sse(reply)
+            model = "noah-warming"
+        save_message(user["id"], "assistant", "".join(parts).strip())
+        yield f"data: {json.dumps({'done': True, 'model': model})}\n\n"
+
+    return StreamingResponse(_gen(), media_type="text/event-stream")
 
 
 # --- Connected to the world: NOAH searches, then answers itself -----

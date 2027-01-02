@@ -640,7 +640,7 @@
     show("status", "NOAH is thinking...");
     let res;
     try {
-      res = await fetch(API + "/chat", {
+      res = await fetch(API + "/chat/stream", {
         method: "POST",
         headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
         body: JSON.stringify({message}),
@@ -651,10 +651,9 @@
       btn.disabled = false; input.disabled = false;
       return;
     }
-    btn.disabled = false; input.disabled = false;
-    if (res.status === 401) { logout(); show("authError", "Your session expired — log in again."); return; }
-    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { btn.disabled = false; input.disabled = false; logout(); show("authError", "Your session expired — log in again."); return; }
     if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
       const why = res.status === 429
         ? (data.detail && data.detail.indexOf("Daily beta limit") === 0
             ? data.detail
@@ -664,10 +663,34 @@
           : ("Error: " + (data.detail || "failed"));
       addMsg("assistant", why);
       show("status", "");
+      btn.disabled = false; input.disabled = false;
       return;
     }
-    show("status", "Model: " + data.model);
-    addMsg("assistant", data.reply);
+    // Words stream in as NOAH thinks — first words in seconds.
+    const bubble = document.createElement("div");
+    bubble.className = "assistant"; bubble.textContent = "NOAH: ";
+    document.getElementById("chat").appendChild(bubble);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "", model = "";
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      buf += decoder.decode(part.value, {stream: true});
+      const lines = buf.split("\n\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const evt = JSON.parse(line.slice(6));
+        if (evt.piece) {
+          bubble.textContent += evt.piece;
+          document.getElementById("chat").scrollTop = 1e6;
+        }
+        if (evt.done) model = evt.model;
+      }
+    }
+    show("status", "Model: " + model);
+    btn.disabled = false; input.disabled = false;
     // A remember/forget in chat changes the memories panel too.
     refreshMemories();
   }

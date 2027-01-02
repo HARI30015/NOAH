@@ -5655,3 +5655,14 @@ ready) and backend remote-first ask (NOAH_BRAIN_URL/SECRET env,
 local brain fallback). Local end-to-end: NOAH chat answered via
 remote brain in 3.6 s. Awaiting his Hugging Face Space + Render
 env vars (his accounts, his secret, never in chat).
+
+## 2027-01-02 evening — everything inside the NOAH link
+
+Hari: build it in the NOAH link, public for all India — no zip,
+no outside steps. Done inside NOAH itself: instant answers for
+greetings/identity/thanks/what-can-you-do (0.03 s locally),
+streaming chat words as the brain thinks (/chat/stream + page
+reader), memory/search delegate unchanged. Local test: instant
+hi, streamed binary search, remember delegate — all verified.
+Phase 9 27/27, Phase 10 27/27 (brain off switch for tests),
+hard 263/263.

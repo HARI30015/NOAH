@@ -177,6 +177,8 @@ def ask(messages, max_tokens=160):
     configured; the local brain is the fallback. Raises
     BrainUnavailable when neither can answer.
     """
+    if os.environ.get("NOAH_BRAIN_OFF", ""):
+        raise BrainUnavailable("brain off (test environment)")
     full = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
     try:
         return _ask_remote(full, max_tokens)
@@ -194,3 +196,32 @@ def ask(messages, max_tokens=160):
     if not text:
         raise BrainUnavailable("brain returned an empty reply")
     return text
+
+
+def ask_stream(messages, max_tokens=160):
+    """Yield NOAH's answer word by word as its brain thinks.
+
+    Remote brain first (one yield), local brain streamed token by
+    token so the user sees words in seconds instead of waiting
+    minutes for the whole answer on the free host.
+    """
+    if os.environ.get("NOAH_BRAIN_OFF", ""):
+        raise BrainUnavailable("brain off (test environment)")
+    full = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+    try:
+        yield _ask_remote(full, max_tokens)
+        return
+    except Exception:  # noqa: BLE001 - local brain is the fallback
+        logging.info("remote brain unavailable, streaming local brain")
+    with _lock:
+        llm = _load()
+        for chunk in llm.create_chat_completion(
+            messages=full,
+            max_tokens=min(max_tokens, 60),
+            temperature=0.6,
+            repeat_penalty=1.15,
+            stream=True,
+        ):
+            piece = chunk["choices"][0]["delta"].get("content") or ""
+            if piece:
+                yield piece

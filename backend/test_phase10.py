@@ -147,6 +147,7 @@ env = {k: v for k, v in os.environ.items()
                     "GEMINI_API_KEY", "NOAH_JWT_SECRET")}
 env["NOAH_DB"] = LOCAL_DB
 env["NOAH_BETA_CHAT_DAILY_CAP"] = "3"
+env["NOAH_BRAIN_OFF"] = "1"  # tests never download/load the brain model
 env["NOAH_BETA_TASK_RUN_DAILY_CAP"] = "2"
 server = subprocess.Popen(
     [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1",
