@@ -2,18 +2,19 @@
 
 Hari's order (2027-01-01/02): NOAH gives its own answers, not
 through another AI. So general chat is answered by a small model
-file running inside NOAH's own server (SmolLM2-360M-Instruct,
-Q4_K_M GGUF, via llama-cpp-python). No API key, no outside AI.
+file running inside NOAH's own server (SmolLM2-135M-Instruct,
+Q4_K_M GGUF (switched 2027-01-02: the 360M brain answered
+itself live but took minutes on the free host CPU), via llama-cpp-python). No API key, no outside AI.
 
 Facts still come from NOAH's own layers — rules and memory for
 exact things, NOAH's own web search for the current world — and
-the brain writes the words. The model file (~271 MB) is downloaded
+the brain writes the words. The model file (~105 MB) is downloaded
 once from Hugging Face into backend/models/ (never committed to
 GitHub: binary), then kept on disk while the service runs.
 
 Memory budget on the free host (512 MB total): brain peak RSS
-measured 390 MB at n_ctx=1024 on 2027-01-02, server ~90 MB, so
-~480 MB — tight but real. If the brain cannot load for any reason
+measured 202 MB at n_ctx=1024 on 2027-01-02, server ~90 MB, so
+~290 MB — comfortable. If the brain cannot load for any reason
 (no wheel, no disk, download failed), chat falls back to NOAH's
 own composed answers and honest messages; the site never dies
 because of the brain.
@@ -25,17 +26,17 @@ import threading
 import urllib.request
 
 MODEL_URL = (
-    "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF"
-    "/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf"
+    "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF"
+    "/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf"
 )
-MODEL_BYTES = 270_590_880  # exact size of the Q4_K_M file
+MODEL_BYTES = 105_454_432  # exact size of the Q4_K_M file
 MODEL_NAME = "noah-brain"  # label shown to the user as the model
 
 # Compact on purpose: the full MAX prompt is ~500 tokens, half the
 # brain's context. This keeps the behaviour that matters in chat.
 SYSTEM_PROMPT = (
     "You are NOAH, a helpful AI assistant. Answer in plain simple "
-    "words, short and direct, like a good helper. Lead with the "
+    "words, short and direct, 2-4 sentences. Lead with the "
     "answer. Be honest: if you do not know, say so plainly instead "
     "of inventing. When search results are given to you, answer "
     "from them in your own words and name the sources; never "
@@ -57,7 +58,7 @@ def _model_path():
     if override:
         return override
     here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(here, "models", "smollm2-360m-q4_k_m.gguf")
+    return os.path.join(here, "models", "smollm2-135m-q4_k_m.gguf")
 
 
 def _ensure_model_file(path):
@@ -65,7 +66,7 @@ def _ensure_model_file(path):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     part = path + ".part"
-    logging.info("NOAH brain: downloading model file (~271 MB) once")
+    logging.info("NOAH brain: downloading model file (~105 MB) once")
     req = urllib.request.Request(
         MODEL_URL, headers={"User-Agent": "NOAH/1.0"}
     )
@@ -101,7 +102,7 @@ def _load():
         _llm = Llama(
             model_path=path,
             n_ctx=1024,
-            n_threads=max(1, (os.cpu_count() or 2) // 2),
+            n_threads=max(1, os.cpu_count() or 2),
             verbose=False,
         )
     except BrainUnavailable:
@@ -133,7 +134,7 @@ def status():
     return {"brain": _state, "brain_error": _error or None}
 
 
-def ask(messages, max_tokens=220):
+def ask(messages, max_tokens=90):
     """Answer chat messages with NOAH's own brain.
 
     `messages` is a list of {"role", "content"} dicts without the

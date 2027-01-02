@@ -5634,3 +5634,13 @@ brain — simple answers, maths can be wrong (17x24 test), chat
 task-asks can confuse it (task box/planner unaffected). Suites:
 eval 100%, hard 263/263, mirror 3296/3296, bench plan 153/153
 exact, Phase 8 18/18, 9 27/27, 10 27/27. Push awaits his yes.
+
+## 2027-01-02 — own brain live, then switched smaller/faster
+
+Brain pushed live 14:30 IST (commit 38834d67, deploy live
+14:32 IST). Live-verified: chat answered by noah-brain itself.
+But generation on the free host CPU took minutes for long
+answers (binary search > 4 min in test). Hari chose the smaller
+faster brain: SmolLM2-135M Q4_K_M (105 MB file, peak RSS 202 MB),
+answers capped at 90 tokens / 2-4 sentences, all CPU threads.
+Local test: identity 2.2 s, binary search 1.8 s, correct.
