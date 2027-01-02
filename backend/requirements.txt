@@ -10,3 +10,8 @@ pyjwt==2.15.1
 psycopg[binary]==3.3.9
 cryptography==50.0.2
 playwright==1.66.1  # Phase 4: real browser rendering for JavaScript pages
+# NOAH's own brain (2027-01-02): small model inside NOAH, no key.
+# Prebuilt CPU wheel from the llama-cpp-python wheel index — PyPI
+# only ships source, which the free host cannot compile reliably.
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python==0.3.38

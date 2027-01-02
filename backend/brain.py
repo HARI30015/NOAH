@@ -1,0 +1,154 @@
+"""NOAH's own brain — a small AI model that lives inside NOAH.
+
+Hari's order (2027-01-01/02): NOAH gives its own answers, not
+through another AI. So general chat is answered by a small model
+file running inside NOAH's own server (SmolLM2-360M-Instruct,
+Q4_K_M GGUF, via llama-cpp-python). No API key, no outside AI.
+
+Facts still come from NOAH's own layers — rules and memory for
+exact things, NOAH's own web search for the current world — and
+the brain writes the words. The model file (~271 MB) is downloaded
+once from Hugging Face into backend/models/ (never committed to
+GitHub: binary), then kept on disk while the service runs.
+
+Memory budget on the free host (512 MB total): brain peak RSS
+measured 390 MB at n_ctx=1024 on 2027-01-02, server ~90 MB, so
+~480 MB — tight but real. If the brain cannot load for any reason
+(no wheel, no disk, download failed), chat falls back to NOAH's
+own composed answers and honest messages; the site never dies
+because of the brain.
+"""
+
+import logging
+import os
+import threading
+import urllib.request
+
+MODEL_URL = (
+    "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF"
+    "/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf"
+)
+MODEL_BYTES = 270_590_880  # exact size of the Q4_K_M file
+MODEL_NAME = "noah-brain"  # label shown to the user as the model
+
+# Compact on purpose: the full MAX prompt is ~500 tokens, half the
+# brain's context. This keeps the behaviour that matters in chat.
+SYSTEM_PROMPT = (
+    "You are NOAH, a helpful AI assistant. Answer in plain simple "
+    "words, short and direct, like a good helper. Lead with the "
+    "answer. Be honest: if you do not know, say so plainly instead "
+    "of inventing. When search results are given to you, answer "
+    "from them in your own words and name the sources; never "
+    "invent beyond them. Never ask for passwords, keys or codes."
+)
+
+_lock = threading.Lock()
+_llm = None
+_state = "cold"  # cold | warming | ready | unavailable
+_error = ""
+
+
+class BrainUnavailable(Exception):
+    """The brain cannot answer right now; caller falls back honestly."""
+
+
+def _model_path():
+    override = os.environ.get("NOAH_BRAIN_MODEL", "")
+    if override:
+        return override
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(here, "models", "smollm2-360m-q4_k_m.gguf")
+
+
+def _ensure_model_file(path):
+    if os.path.exists(path) and os.path.getsize(path) == MODEL_BYTES:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    part = path + ".part"
+    logging.info("NOAH brain: downloading model file (~271 MB) once")
+    req = urllib.request.Request(
+        MODEL_URL, headers={"User-Agent": "NOAH/1.0"}
+    )
+    with urllib.request.urlopen(req, timeout=600) as resp, open(
+        part, "wb"
+    ) as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    if os.path.getsize(part) != MODEL_BYTES:
+        os.remove(part)
+        raise BrainUnavailable("model download size mismatch")
+    os.replace(part, path)
+    logging.info("NOAH brain: model file ready")
+
+
+def _load():
+    global _llm, _state, _error
+    if _llm is not None:
+        return _llm
+    _state = "warming"
+    try:
+        from llama_cpp import Llama
+    except Exception as exc:  # noqa: BLE001 - brain is optional at runtime
+        _state = "unavailable"
+        _error = f"llama-cpp not installed: {exc}"
+        raise BrainUnavailable(_error) from exc
+    try:
+        path = _model_path()
+        _ensure_model_file(path)
+        _llm = Llama(
+            model_path=path,
+            n_ctx=1024,
+            n_threads=max(1, (os.cpu_count() or 2) // 2),
+            verbose=False,
+        )
+    except BrainUnavailable:
+        _state = "unavailable"
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _state = "unavailable"
+        _error = str(exc)
+        raise BrainUnavailable(_error) from exc
+    _state = "ready"
+    logging.info("NOAH brain: loaded, answering itself")
+    return _llm
+
+
+def warm_up_async():
+    """Download + load the brain in the background at startup."""
+
+    def _run():
+        try:
+            with _lock:
+                _load()
+        except Exception:  # noqa: BLE001 - logged in _load paths
+            logging.exception("NOAH brain warm-up failed")
+
+    threading.Thread(target=_run, name="noah-brain-warmup", daemon=True).start()
+
+
+def status():
+    return {"brain": _state, "brain_error": _error or None}
+
+
+def ask(messages, max_tokens=220):
+    """Answer chat messages with NOAH's own brain.
+
+    `messages` is a list of {"role", "content"} dicts without the
+    system prompt; the compact NOAH system prompt is added here.
+    Raises BrainUnavailable when the brain cannot answer.
+    """
+    with _lock:
+        llm = _load()
+        out = llm.create_chat_completion(
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}]
+            + messages,
+            max_tokens=max_tokens,
+            temperature=0.6,
+        )
+    text = out["choices"][0]["message"]["content"].strip()
+    if not text:
+        raise BrainUnavailable("brain returned an empty reply")
+    return text
