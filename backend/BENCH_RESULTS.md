@@ -5644,3 +5644,14 @@ answers (binary search > 4 min in test). Hari chose the smaller
 faster brain: SmolLM2-135M Q4_K_M (105 MB file, peak RSS 202 MB),
 answers capped at 90 tokens / 2-4 sentences, all CPU threads.
 Local test: identity 2.2 s, binary search 1.8 s, correct.
+
+## 2027-01-02 evening — brain moves to a stronger free host
+
+Threads fix live (51d652af) but timed live answer was 2m47s —
+shared free CPU speed varies; earlier same ask 57s. Hari chose
+moving the brain to a stronger free host. Built: brain-host pack
+(FastAPI /ask + secret guard, SmolLM2-360M again, Docker Space
+ready) and backend remote-first ask (NOAH_BRAIN_URL/SECRET env,
+local brain fallback). Local end-to-end: NOAH chat answered via
+remote brain in 3.6 s. Awaiting his Hugging Face Space + Render
+env vars (his accounts, his secret, never in chat).

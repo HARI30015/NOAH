@@ -134,19 +134,59 @@ def status():
     return {"brain": _state, "brain_error": _error or None}
 
 
-def ask(messages, max_tokens=60):
+def _ask_remote(full_messages, max_tokens):
+    """Ask NOAH's brain on its stronger free host (2027-01-02).
+
+    Same model, same words — the host is just a faster room. Set
+    NOAH_BRAIN_URL + NOAH_BRAIN_SECRET in the environment. Any
+    failure raises BrainUnavailable and the local brain answers.
+    """
+    url = os.environ.get("NOAH_BRAIN_URL", "").rstrip("/")
+    secret = os.environ.get("NOAH_BRAIN_SECRET", "")
+    if not url or not secret:
+        raise BrainUnavailable("remote brain not configured")
+    import json as _json
+
+    body = _json.dumps(
+        {"messages": full_messages, "max_tokens": max_tokens}
+    ).encode()
+    req = urllib.request.Request(
+        url + "/ask",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {secret}",
+            "User-Agent": "NOAH/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        data = _json.loads(resp.read())
+    text = (data.get("reply") or "").strip()
+    if not text:
+        raise BrainUnavailable("remote brain returned an empty reply")
+    return text
+
+
+def ask(messages, max_tokens=160):
     """Answer chat messages with NOAH's own brain.
 
     `messages` is a list of {"role", "content"} dicts without the
     system prompt; the compact NOAH system prompt is added here.
-    Raises BrainUnavailable when the brain cannot answer.
+    The brain on its stronger free host answers first when
+    configured; the local brain is the fallback. Raises
+    BrainUnavailable when neither can answer.
     """
+    full = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+    try:
+        return _ask_remote(full, max_tokens)
+    except Exception:  # noqa: BLE001 - local brain is the fallback
+        logging.info("remote brain unavailable, using local brain")
     with _lock:
         llm = _load()
         out = llm.create_chat_completion(
-            messages=[{"role": "system", "content": SYSTEM_PROMPT}]
-            + messages,
-            max_tokens=max_tokens,
+            messages=full,
+            max_tokens=min(max_tokens, 60),  # local free CPU is slow
             temperature=0.6,
             repeat_penalty=1.15,
         )
